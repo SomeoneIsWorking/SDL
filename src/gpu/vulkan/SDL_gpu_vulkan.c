@@ -61,8 +61,9 @@ typedef struct VulkanExtensions
     Uint8 MSFT_layered_driver;
     // Only required for decoding HDR ASTC textures
     Uint8 EXT_texture_compression_astc_hdr;
-    // Only required for reading a color target in-pass
+    // Only required for reading a color target in-pass; the ARM name is the same extension
     Uint8 EXT_rasterization_order_attachment_access;
+    Uint8 ARM_rasterization_order_attachment_access;
 } VulkanExtensions;
 
 // Defines
@@ -11355,8 +11356,11 @@ static inline Uint8 CheckDeviceExtensions(
         supports->ext = 1;                   \
     }
         CHECK(KHR_swapchain)
-        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr) else CHECK(EXT_rasterization_order_attachment_access)
+        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr) else CHECK(EXT_rasterization_order_attachment_access) else CHECK(ARM_rasterization_order_attachment_access)
 #undef CHECK
+    }
+    if (supports->EXT_rasterization_order_attachment_access) {
+        supports->ARM_rasterization_order_attachment_access = 0;
     }
 
     return (supports->KHR_swapchain &&
@@ -11372,7 +11376,8 @@ static inline Uint32 GetDeviceExtensionCount(VulkanExtensions *supports)
         supports->KHR_portability_subset +
         supports->MSFT_layered_driver +
         supports->EXT_texture_compression_astc_hdr +
-        supports->EXT_rasterization_order_attachment_access);
+        supports->EXT_rasterization_order_attachment_access +
+        supports->ARM_rasterization_order_attachment_access);
 }
 
 static inline void CreateDeviceExtensionArray(
@@ -11391,6 +11396,7 @@ static inline void CreateDeviceExtensionArray(
     CHECK(MSFT_layered_driver)
     CHECK(EXT_texture_compression_astc_hdr)
     CHECK(EXT_rasterization_order_attachment_access)
+    CHECK(ARM_rasterization_order_attachment_access)
 #undef CHECK
 }
 
@@ -12608,12 +12614,12 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
     VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT rasterizationOrder;
     SDL_zero(rasterizationOrder);
     rasterizationOrder.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT;
-    if (renderer->supports.EXT_rasterization_order_attachment_access && renderer->vkGetPhysicalDeviceFeatures2 != NULL) {
+    if ((renderer->supports.EXT_rasterization_order_attachment_access || renderer->supports.ARM_rasterization_order_attachment_access) && renderer->vkGetPhysicalDeviceFeatures2KHR != NULL) {
         VkPhysicalDeviceFeatures2 supported;
         SDL_zero(supported);
         supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         supported.pNext = &rasterizationOrder;
-        renderer->vkGetPhysicalDeviceFeatures2(renderer->physicalDevice, &supported);
+        renderer->vkGetPhysicalDeviceFeatures2KHR(renderer->physicalDevice, &supported);
         renderer->supportsColorTargetReadInPass = rasterizationOrder.rasterizationOrderColorAttachmentAccess == VK_TRUE;
     }
     // Only the color access is enabled.

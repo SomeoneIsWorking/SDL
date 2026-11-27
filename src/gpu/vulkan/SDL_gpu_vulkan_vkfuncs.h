@@ -56,6 +56,7 @@ VULKAN_INSTANCE_FUNCTION(vkGetPhysicalDeviceFeatures2)
 
 // VK_KHR_get_physical_device_properties2, needed for KHR_driver_properties
 VULKAN_INSTANCE_FUNCTION(vkGetPhysicalDeviceProperties2KHR)
+VULKAN_INSTANCE_FUNCTION(vkGetPhysicalDeviceFeatures2KHR)
 
 // VK_KHR_surface
 VULKAN_INSTANCE_FUNCTION(vkDestroySurfaceKHR)
