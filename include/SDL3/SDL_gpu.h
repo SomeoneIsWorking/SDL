@@ -1926,7 +1926,7 @@ typedef struct SDL_GPUGraphicsPipelineTargetInfo
     Uint32 num_color_targets;                                        /**< The number of color target descriptions in the above array. */
     SDL_GPUTextureFormat depth_stencil_format;                       /**< The pixel format of the depth-stencil target. Ignored if has_depth_stencil_target is false. */
     bool has_depth_stencil_target;                                   /**< true specifies that the pipeline uses a depth-stencil target. */
-    Uint8 padding1;
+    bool read_in_pass;                                               /**< true makes the pipeline for render passes begun with SDL_GPUColorTargetInfo::read_in_pass, and only those; its fragment shader may read color target 0 as input attachment 0 (Vulkan: a subpassInput in set 2 at the binding after its storage buffers). Needs SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN. */
     Uint8 padding2;
     Uint8 padding3;
 } SDL_GPUGraphicsPipelineTargetInfo;
@@ -2035,7 +2035,7 @@ typedef struct SDL_GPUColorTargetInfo
     Uint32 resolve_layer;            /**< The layer index of the resolve texture to use for the resolve operation. Ignored if a RESOLVE* store_op is not used. */
     bool cycle;                      /**< true cycles the texture if the texture is bound and load_op is not LOAD */
     bool cycle_resolve_texture;      /**< true cycles the resolve texture if the resolve texture is bound. Ignored if a RESOLVE* store_op is not used. */
-    Uint8 padding1;
+    bool read_in_pass;               /**< On the first color target only: the pass draws with pipelines created with SDL_GPUGraphicsPipelineTargetInfo::read_in_pass, which read this target in rasterization order as each fragment's earlier draws left it. Needs SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN, one sample, no resolve, and a texture made by SDL_CreateGPUTexture. */
     Uint8 padding2;
 } SDL_GPUColorTargetInfo;
 
@@ -2579,6 +2579,10 @@ extern SDL_DECLSPEC SDL_GPUShaderFormat SDLCALL SDL_GetGPUShaderFormats(SDL_GPUD
  * Driver Branch: promo490_3_Google
  * ```
  *
+ * `SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN`: true when render
+ * passes and pipelines may set `read_in_pass` (Vulkan with
+ * VK_EXT_rasterization_order_attachment_access).
+ *
  * \param device a GPU context to query.
  * \returns a valid property ID on success or 0 on failure; call
  *          SDL_GetError() for more information.
@@ -2593,6 +2597,7 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
 #define SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING        "SDL.gpu.device.driver_name"
 #define SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING     "SDL.gpu.device.driver_version"
 #define SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING        "SDL.gpu.device.driver_info"
+#define SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN "SDL.gpu.device.color_target_read_in_pass"
 
 
 /* State Creation */

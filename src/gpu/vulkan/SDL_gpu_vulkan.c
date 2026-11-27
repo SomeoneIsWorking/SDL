@@ -61,6 +61,8 @@ typedef struct VulkanExtensions
     Uint8 MSFT_layered_driver;
     // Only required for decoding HDR ASTC textures
     Uint8 EXT_texture_compression_astc_hdr;
+    // Only required for reading a color target in-pass
+    Uint8 EXT_rasterization_order_attachment_access;
 } VulkanExtensions;
 
 // Defines
@@ -762,6 +764,7 @@ typedef struct DescriptorSetLayoutHashTableKey
     Uint32 samplerCount;
     Uint32 storageBufferCount;
     Uint32 storageTextureCount;
+    Uint32 inputAttachmentCount;
     // Category 2: write resources
     Uint32 writeStorageBufferCount;
     Uint32 writeStorageTextureCount;
@@ -780,6 +783,7 @@ typedef struct DescriptorSetLayout
     Uint32 samplerCount;
     Uint32 storageBufferCount;
     Uint32 storageTextureCount;
+    Uint32 inputAttachmentCount; // color target 0, bound after the storage buffers
     // Category 2: write resources
     Uint32 writeStorageBufferCount;
     Uint32 writeStorageTextureCount;
@@ -798,6 +802,7 @@ typedef struct GraphicsPipelineResourceLayoutHashTableKey
     Uint32 fragmentStorageTextureCount;
     Uint32 fragmentStorageBufferCount;
     Uint32 fragmentUniformBufferCount;
+    bool readInPass;
 } GraphicsPipelineResourceLayoutHashTableKey;
 
 typedef struct VulkanGraphicsPipelineResourceLayout
@@ -822,6 +827,7 @@ typedef struct VulkanGraphicsPipelineResourceLayout
     Uint32 fragmentStorageTextureCount;
     Uint32 fragmentStorageBufferCount;
     Uint32 fragmentUniformBufferCount;
+    Uint32 fragmentInputAttachmentCount;
 } VulkanGraphicsPipelineResourceLayout;
 
 typedef struct VulkanGraphicsPipeline
@@ -904,6 +910,7 @@ typedef struct RenderPassHashTableKey
 {
     RenderPassColorTargetDescription colorTargetDescriptions[MAX_COLOR_TARGET_BINDINGS];
     Uint32 numColorTargets;
+    bool readInPass;
     VkFormat resolveTargetFormats[MAX_COLOR_TARGET_BINDINGS];
     Uint32 numResolveTargets;
     RenderPassDepthStencilTargetDescription depthStencilTargetDescription;
@@ -919,6 +926,7 @@ typedef struct FramebufferHashTableKey
 {
     VkImageView colorAttachmentViews[MAX_COLOR_TARGET_BINDINGS];
     Uint32 numColorTargets;
+    bool readInPass; // a render pass with the input attachment is not compatible with one without
     VkImageView resolveAttachmentViews[MAX_COLOR_TARGET_BINDINGS];
     Uint32 numResolveAttachments;
     VkImageView depthStencilAttachmentView;
@@ -963,6 +971,7 @@ typedef struct VulkanCommandBuffer
     // Keep track of resources transitioned away from their default state to barrier them on pass end
 
     VulkanTextureSubresource *colorAttachmentSubresources[MAX_COLOR_TARGET_BINDINGS];
+    VkImageView inputAttachmentView; // color target 0 of a pass begun with read_in_pass
     Uint32 colorAttachmentSubresourceCount;
     VulkanTextureSubresource *resolveAttachmentSubresources[MAX_COLOR_TARGET_BINDINGS];
     Uint32 resolveAttachmentSubresourceCount;
@@ -1139,6 +1148,7 @@ struct VulkanRenderer
     bool supportsPortabilityEnumeration;
     bool supportsFillModeNonSolid;
     bool supportsMultiDrawIndirect;
+    bool supportsColorTargetReadInPass;
 
     VulkanMemoryAllocator *memoryAllocator;
     VkPhysicalDeviceMemoryProperties memoryProperties;
@@ -3556,6 +3566,7 @@ static Uint32 SDLCALL VULKAN_INTERNAL_RenderPassHashFunction(void *userdata, con
     result = result * hashFactor + hashTableKey->depthStencilTargetDescription.format;
 
     result = result * hashFactor + hashTableKey->sampleCount;
+    result = result * hashFactor + hashTableKey->readInPass;
 
     return result;
 }
@@ -3574,6 +3585,10 @@ static bool SDLCALL VULKAN_INTERNAL_RenderPassHashKeyMatch(void *userdata, const
     }
 
     if (a->sampleCount != b->sampleCount) {
+        return 0;
+    }
+
+    if (a->readInPass != b->readInPass) {
         return 0;
     }
 
@@ -3653,6 +3668,7 @@ static Uint32 SDLCALL VULKAN_INTERNAL_FramebufferHashFunction(void *userdata, co
     result = result * hashFactor + (Uint32)(uintptr_t)hashTableKey->depthStencilAttachmentView;
     result = result * hashFactor + hashTableKey->width;
     result = result * hashFactor + hashTableKey->height;
+    result = result * hashFactor + hashTableKey->readInPass;
 
     return result;
 }
@@ -3667,6 +3683,10 @@ static bool SDLCALL VULKAN_INTERNAL_FramebufferHashKeyMatch(void *userdata, cons
     }
 
     if (a->numResolveAttachments != b->numResolveAttachments) {
+        return 0;
+    }
+
+    if (a->readInPass != b->readInPass) {
         return 0;
     }
 
@@ -3750,6 +3770,7 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
         MAX_TEXTURE_SAMPLERS_PER_STAGE +
         MAX_STORAGE_TEXTURES_PER_STAGE +
         MAX_STORAGE_BUFFERS_PER_STAGE +
+        1 + // input attachment
         MAX_COMPUTE_WRITE_TEXTURES +
         MAX_COMPUTE_WRITE_BUFFERS +
         MAX_UNIFORM_BUFFERS_PER_STAGE];
@@ -3770,6 +3791,11 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
 
     for (Uint32 i = descriptorSetLayout->samplerCount + descriptorSetLayout->storageTextureCount; i < descriptorSetLayout->samplerCount + descriptorSetLayout->storageTextureCount + descriptorSetLayout->storageBufferCount; i += 1) {
         descriptorPoolSizes[i].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        descriptorPoolSizes[i].descriptorCount = DESCRIPTOR_POOL_SIZE;
+    }
+
+    for (Uint32 i = descriptorSetLayout->samplerCount + descriptorSetLayout->storageTextureCount + descriptorSetLayout->storageBufferCount; i < descriptorSetLayout->samplerCount + descriptorSetLayout->storageTextureCount + descriptorSetLayout->storageBufferCount + descriptorSetLayout->inputAttachmentCount; i += 1) {
+        descriptorPoolSizes[i].type = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
         descriptorPoolSizes[i].descriptorCount = DESCRIPTOR_POOL_SIZE;
     }
 
@@ -3798,6 +3824,7 @@ static bool VULKAN_INTERNAL_AllocateDescriptorsFromPool(
         descriptorSetLayout->samplerCount +
         descriptorSetLayout->storageTextureCount +
         descriptorSetLayout->storageBufferCount +
+        descriptorSetLayout->inputAttachmentCount +
         descriptorSetLayout->writeStorageTextureCount +
         descriptorSetLayout->writeStorageBufferCount +
         descriptorSetLayout->uniformBufferCount;
@@ -3844,6 +3871,7 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
     Uint32 samplerCount,
     Uint32 storageTextureCount,
     Uint32 storageBufferCount,
+    Uint32 inputAttachmentCount,
     // Category 2: write resources
     Uint32 writeStorageTextureCount,
     Uint32 writeStorageBufferCount,
@@ -3858,6 +3886,7 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
     key.samplerCount = samplerCount;
     key.storageTextureCount = storageTextureCount;
     key.storageBufferCount = storageBufferCount;
+    key.inputAttachmentCount = inputAttachmentCount;
     key.writeStorageTextureCount = writeStorageTextureCount;
     key.writeStorageBufferCount = writeStorageBufferCount;
     key.uniformBufferCount = uniformBufferCount;
@@ -3877,6 +3906,7 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
         MAX_TEXTURE_SAMPLERS_PER_STAGE +
         MAX_STORAGE_TEXTURES_PER_STAGE +
         MAX_STORAGE_BUFFERS_PER_STAGE +
+        1 + // input attachment
         MAX_COMPUTE_WRITE_TEXTURES +
         MAX_COMPUTE_WRITE_BUFFERS];
 
@@ -3906,6 +3936,14 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
         descriptorSetLayoutBindings[i].binding = i;
         descriptorSetLayoutBindings[i].descriptorCount = 1;
         descriptorSetLayoutBindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        descriptorSetLayoutBindings[i].stageFlags = shaderStage;
+        descriptorSetLayoutBindings[i].pImmutableSamplers = NULL;
+    }
+
+    for (Uint32 i = samplerCount + storageTextureCount + storageBufferCount; i < samplerCount + storageTextureCount + storageBufferCount + inputAttachmentCount; i += 1) {
+        descriptorSetLayoutBindings[i].binding = i;
+        descriptorSetLayoutBindings[i].descriptorCount = 1;
+        descriptorSetLayoutBindings[i].descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
         descriptorSetLayoutBindings[i].stageFlags = shaderStage;
         descriptorSetLayoutBindings[i].pImmutableSamplers = NULL;
     }
@@ -3941,6 +3979,7 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
         samplerCount +
         storageTextureCount +
         storageBufferCount +
+        inputAttachmentCount +
         writeStorageTextureCount +
         writeStorageBufferCount +
         uniformBufferCount;
@@ -3962,6 +4001,7 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
     layout->samplerCount = samplerCount;
     layout->storageBufferCount = storageBufferCount;
     layout->storageTextureCount = storageTextureCount;
+    layout->inputAttachmentCount = inputAttachmentCount;
     layout->writeStorageBufferCount = writeStorageBufferCount;
     layout->writeStorageTextureCount = writeStorageTextureCount;
     layout->uniformBufferCount = uniformBufferCount;
@@ -3983,7 +4023,8 @@ static DescriptorSetLayout *VULKAN_INTERNAL_FetchDescriptorSetLayout(
 static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipelineResourceLayout(
     VulkanRenderer *renderer,
     VulkanShader *vertexShader,
-    VulkanShader *fragmentShader)
+    VulkanShader *fragmentShader,
+    bool readInPass)
 {
     GraphicsPipelineResourceLayoutHashTableKey key;
     SDL_zero(key);
@@ -3997,6 +4038,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
     key.fragmentStorageTextureCount = fragmentShader->numStorageTextures;
     key.fragmentStorageBufferCount = fragmentShader->numStorageBuffers;
     key.fragmentUniformBufferCount = fragmentShader->numUniformBuffers;
+    key.readInPass = readInPass;
 
     SDL_LockMutex(renderer->graphicsPipelineLayoutFetchLock);
 
@@ -4022,11 +4064,13 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
         vertexShader->numStorageBuffers,
         0,
         0,
+        0,
         0);
 
     pipelineResourceLayout->descriptorSetLayouts[1] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
         renderer,
         VK_SHADER_STAGE_VERTEX_BIT,
+        0,
         0,
         0,
         0,
@@ -4040,6 +4084,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
         fragmentShader->numSamplers,
         fragmentShader->numStorageTextures,
         fragmentShader->numStorageBuffers,
+        readInPass ? 1 : 0,
         0,
         0,
         0);
@@ -4047,6 +4092,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
     pipelineResourceLayout->descriptorSetLayouts[3] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
         renderer,
         VK_SHADER_STAGE_FRAGMENT_BIT,
+        0,
         0,
         0,
         0,
@@ -4068,6 +4114,7 @@ static VulkanGraphicsPipelineResourceLayout *VULKAN_INTERNAL_FetchGraphicsPipeli
     pipelineResourceLayout->fragmentStorageTextureCount = fragmentShader->numStorageTextures;
     pipelineResourceLayout->fragmentStorageBufferCount = fragmentShader->numStorageBuffers;
     pipelineResourceLayout->fragmentUniformBufferCount = fragmentShader->numUniformBuffers;
+    pipelineResourceLayout->fragmentInputAttachmentCount = readInPass ? 1 : 0;
 
     // Create the pipeline layout
 
@@ -4142,11 +4189,13 @@ static VulkanComputePipelineResourceLayout *VULKAN_INTERNAL_FetchComputePipeline
         createinfo->num_readonly_storage_buffers,
         0,
         0,
+        0,
         0);
 
     pipelineResourceLayout->descriptorSetLayouts[1] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
         renderer,
         VK_SHADER_STAGE_COMPUTE_BIT,
+        0,
         0,
         0,
         0,
@@ -4157,6 +4206,7 @@ static VulkanComputePipelineResourceLayout *VULKAN_INTERNAL_FetchComputePipeline
     pipelineResourceLayout->descriptorSetLayouts[2] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
         renderer,
         VK_SHADER_STAGE_COMPUTE_BIT,
+        0,
         0,
         0,
         0,
@@ -5170,9 +5220,9 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
         (MAX_TEXTURE_SAMPLERS_PER_STAGE +
         MAX_STORAGE_TEXTURES_PER_STAGE +
         MAX_STORAGE_BUFFERS_PER_STAGE +
-        MAX_UNIFORM_BUFFERS_PER_STAGE) * 2];
+        MAX_UNIFORM_BUFFERS_PER_STAGE) * 2 + 1];
     VkDescriptorBufferInfo bufferInfos[MAX_STORAGE_BUFFERS_PER_STAGE * 2];
-    VkDescriptorImageInfo imageInfos[(MAX_TEXTURE_SAMPLERS_PER_STAGE + MAX_STORAGE_TEXTURES_PER_STAGE) * 2];
+    VkDescriptorImageInfo imageInfos[(MAX_TEXTURE_SAMPLERS_PER_STAGE + MAX_STORAGE_TEXTURES_PER_STAGE) * 2 + 1];
     Uint32 dynamicOffsets[MAX_UNIFORM_BUFFERS_PER_STAGE * 2];
     Uint32 writeCount = 0;
     Uint32 bufferInfoCount = 0;
@@ -5398,6 +5448,29 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
 
             writeCount += 1;
             bufferInfoCount += 1;
+        }
+
+        if (resourceLayout->fragmentInputAttachmentCount > 0) {
+            VkWriteDescriptorSet *currentWriteDescriptorSet = &writeDescriptorSets[writeCount];
+
+            currentWriteDescriptorSet->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            currentWriteDescriptorSet->pNext = NULL;
+            currentWriteDescriptorSet->descriptorCount = 1;
+            currentWriteDescriptorSet->descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+            currentWriteDescriptorSet->dstArrayElement = 0;
+            currentWriteDescriptorSet->dstBinding = resourceLayout->fragmentSamplerCount + resourceLayout->fragmentStorageTextureCount + resourceLayout->fragmentStorageBufferCount;
+            currentWriteDescriptorSet->dstSet = commandBuffer->fragmentResourceDescriptorSet;
+            currentWriteDescriptorSet->pTexelBufferView = NULL;
+            currentWriteDescriptorSet->pBufferInfo = NULL;
+
+            imageInfos[imageInfoCount].sampler = VK_NULL_HANDLE;
+            imageInfos[imageInfoCount].imageView = commandBuffer->inputAttachmentView;
+            imageInfos[imageInfoCount].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+            currentWriteDescriptorSet->pImageInfo = &imageInfos[imageInfoCount];
+
+            writeCount += 1;
+            imageInfoCount += 1;
         }
 
         commandBuffer->needNewFragmentResourceDescriptorSet = false;
@@ -5777,6 +5850,9 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
     }
     if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
         vkUsageFlags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (renderer->supportsColorTargetReadInPass) {
+            vkUsageFlags |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+        }
     }
     if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) {
         vkUsageFlags |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
@@ -6116,6 +6192,19 @@ static VulkanTextureSubresource *VULKAN_INTERNAL_PrepareTextureSubresourceForWri
     return textureSubresource;
 }
 
+// With readInPass, color target 0 is also input attachment 0, read in rasterization order.
+static void VULKAN_INTERNAL_ReadColorTargetInPass(
+    VkSubpassDescription *subpass,
+    VkAttachmentReference *colorAttachmentReferences,
+    VkAttachmentReference *inputAttachmentReference)
+{
+    colorAttachmentReferences[0].layout = VK_IMAGE_LAYOUT_GENERAL;
+    *inputAttachmentReference = colorAttachmentReferences[0];
+    subpass->flags = VK_SUBPASS_DESCRIPTION_RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_BIT_EXT;
+    subpass->inputAttachmentCount = 1;
+    subpass->pInputAttachments = inputAttachmentReference;
+}
+
 static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
     VulkanRenderer *renderer,
     const SDL_GPUColorTargetInfo *colorTargetInfos,
@@ -6127,6 +6216,7 @@ static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
     VkAttachmentReference colorAttachmentReferences[MAX_COLOR_TARGET_BINDINGS];
     VkAttachmentReference resolveReferences[MAX_COLOR_TARGET_BINDINGS];
     VkAttachmentReference depthStencilAttachmentReference;
+    VkAttachmentReference inputAttachmentReference;
     VkRenderPassCreateInfo renderPassCreateInfo;
     VkSubpassDescription subpass;
     VkRenderPass renderPass;
@@ -6188,6 +6278,10 @@ static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
     subpass.preserveAttachmentCount = 0;
     subpass.pPreserveAttachments = NULL;
 
+    if (numColorTargets > 0 && colorTargetInfos[0].read_in_pass) {
+        VULKAN_INTERNAL_ReadColorTargetInPass(&subpass, colorAttachmentReferences, &inputAttachmentReference);
+    }
+
     if (depthStencilTargetInfo == NULL) {
         subpass.pDepthStencilAttachment = NULL;
     } else {
@@ -6246,6 +6340,7 @@ static VkRenderPass VULKAN_INTERNAL_CreateTransientRenderPass(
     VkAttachmentDescription attachmentDescriptions[MAX_COLOR_TARGET_BINDINGS + 1 /* depth */];
     VkAttachmentReference colorAttachmentReferences[MAX_COLOR_TARGET_BINDINGS];
     VkAttachmentReference depthStencilAttachmentReference;
+    VkAttachmentReference inputAttachmentReference;
     SDL_GPUColorTargetDescription attachmentDescription;
     VkSubpassDescription subpass;
     VkRenderPassCreateInfo renderPassCreateInfo;
@@ -6284,6 +6379,10 @@ static VkRenderPass VULKAN_INTERNAL_CreateTransientRenderPass(
     subpass.pColorAttachments = colorAttachmentReferences;
     subpass.preserveAttachmentCount = 0;
     subpass.pPreserveAttachments = NULL;
+
+    if (targetInfo.num_color_targets > 0 && targetInfo.read_in_pass) {
+        VULKAN_INTERNAL_ReadColorTargetInPass(&subpass, colorAttachmentReferences, &inputAttachmentReference);
+    }
 
     if (targetInfo.has_depth_stencil_target) {
         attachmentDescriptions[attachmentDescriptionCount].flags = 0;
@@ -6372,6 +6471,14 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
     VkPipelineDynamicStateCreateInfo dynamicStateCreateInfo;
 
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+
+    if (createinfo->target_info.read_in_pass && (!renderer->supportsColorTargetReadInPass || createinfo->target_info.num_color_targets == 0)) {
+        SDL_stack_free(vertexInputBindingDescriptions);
+        SDL_stack_free(vertexInputAttributeDescriptions);
+        SDL_stack_free(colorBlendAttachmentStates);
+        SDL_free(graphicsPipeline);
+        SET_STRING_ERROR_AND_RETURN("read_in_pass needs a color target and SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN", NULL);
+    }
 
     // Create a "compatible" render pass
 
@@ -6562,7 +6669,7 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
 
     colorBlendStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     colorBlendStateCreateInfo.pNext = NULL;
-    colorBlendStateCreateInfo.flags = 0;
+    colorBlendStateCreateInfo.flags = createinfo->target_info.read_in_pass ? VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT : 0;
     colorBlendStateCreateInfo.attachmentCount =
         createinfo->target_info.num_color_targets;
     colorBlendStateCreateInfo.pAttachments =
@@ -6582,7 +6689,8 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
         VULKAN_INTERNAL_FetchGraphicsPipelineResourceLayout(
             renderer,
             graphicsPipeline->vertexShader,
-            graphicsPipeline->fragmentShader);
+            graphicsPipeline->fragmentShader,
+            createinfo->target_info.read_in_pass);
 
     if (graphicsPipeline->resourceLayout == NULL) {
         SDL_stack_free(vertexInputBindingDescriptions);
@@ -7276,6 +7384,11 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
     }
 
     key.numColorTargets = numColorTargets;
+    key.readInPass = numColorTargets > 0 && colorTargetInfos[0].read_in_pass;
+
+    if (key.readInPass && (!renderer->supportsColorTargetReadInPass || key.sampleCount != VK_SAMPLE_COUNT_1_BIT || colorTargetInfos[0].resolve_texture != NULL)) {
+        SET_STRING_ERROR_AND_RETURN("read_in_pass needs SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN, one sample and no resolve", VK_NULL_HANDLE);
+    }
 
     if (depthStencilTargetInfo == NULL) {
         key.depthStencilTargetDescription.format = 0;
@@ -7352,6 +7465,7 @@ static VulkanFramebuffer *VULKAN_INTERNAL_FetchFramebuffer(
     SDL_zero(key);
 
     key.numColorTargets = numColorTargets;
+    key.readInPass = numColorTargets > 0 && colorTargetInfos[0].read_in_pass;
 
     for (i = 0; i < numColorTargets; i += 1) {
         VulkanTextureContainer *container = (VulkanTextureContainer *)colorTargetInfos[i].texture;
@@ -7945,6 +8059,10 @@ static void VULKAN_BeginRenderPass(
 
         vulkanCommandBuffer->colorAttachmentSubresources[vulkanCommandBuffer->colorAttachmentSubresourceCount] = subresource;
         vulkanCommandBuffer->colorAttachmentSubresourceCount += 1;
+        if (i == 0) {
+            // The view the framebuffer holds, after any cycle.
+            vulkanCommandBuffer->inputAttachmentView = colorTargetInfos[0].read_in_pass ? subresource->renderTargetViews[textureContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D ? colorTargetInfos[0].layer_or_depth_plane : 0] : VK_NULL_HANDLE;
+        }
         VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, subresource->parent);
         totalColorAttachmentCount += 1;
         clearCount += 1;
@@ -11237,7 +11355,7 @@ static inline Uint8 CheckDeviceExtensions(
         supports->ext = 1;                   \
     }
         CHECK(KHR_swapchain)
-        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr)
+        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr) else CHECK(EXT_rasterization_order_attachment_access)
 #undef CHECK
     }
 
@@ -11253,7 +11371,8 @@ static inline Uint32 GetDeviceExtensionCount(VulkanExtensions *supports)
         supports->KHR_driver_properties +
         supports->KHR_portability_subset +
         supports->MSFT_layered_driver +
-        supports->EXT_texture_compression_astc_hdr);
+        supports->EXT_texture_compression_astc_hdr +
+        supports->EXT_rasterization_order_attachment_access);
 }
 
 static inline void CreateDeviceExtensionArray(
@@ -11271,6 +11390,7 @@ static inline void CreateDeviceExtensionArray(
     CHECK(KHR_portability_subset)
     CHECK(MSFT_layered_driver)
     CHECK(EXT_texture_compression_astc_hdr)
+    CHECK(EXT_rasterization_order_attachment_access)
 #undef CHECK
 }
 
@@ -12485,6 +12605,21 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
         renderer->supportsMultiDrawIndirect = true;
     }
 
+    VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT rasterizationOrder;
+    SDL_zero(rasterizationOrder);
+    rasterizationOrder.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT;
+    if (renderer->supports.EXT_rasterization_order_attachment_access && renderer->vkGetPhysicalDeviceFeatures2 != NULL) {
+        VkPhysicalDeviceFeatures2 supported;
+        SDL_zero(supported);
+        supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        supported.pNext = &rasterizationOrder;
+        renderer->vkGetPhysicalDeviceFeatures2(renderer->physicalDevice, &supported);
+        renderer->supportsColorTargetReadInPass = rasterizationOrder.rasterizationOrderColorAttachmentAccess == VK_TRUE;
+    }
+    // Only the color access is enabled.
+    rasterizationOrder.rasterizationOrderDepthAttachmentAccess = VK_FALSE;
+    rasterizationOrder.rasterizationOrderStencilAttachmentAccess = VK_FALSE;
+
     // creating the logical device
 
     deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -12591,6 +12726,11 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
         deviceCreateInfo.pNext = &featureList;
     } else {
         deviceCreateInfo.pEnabledFeatures = &features->desiredVulkan10DeviceFeatures;
+    }
+
+    if (renderer->supportsColorTargetReadInPass) {
+        rasterizationOrder.pNext = (void *)deviceCreateInfo.pNext;
+        deviceCreateInfo.pNext = &rasterizationOrder;
     }
 
     vulkanResult = renderer->vkCreateDevice(
@@ -12875,6 +13015,11 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
         SDL_Vulkan_UnloadLibrary();
         return NULL;
     }
+
+    SDL_SetBooleanProperty(
+        renderer->props,
+        SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN,
+        renderer->supportsColorTargetReadInPass);
 
     // FIXME: just move this into this function
     result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
