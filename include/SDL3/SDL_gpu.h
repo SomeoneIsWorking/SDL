@@ -2035,7 +2035,7 @@ typedef struct SDL_GPUColorTargetInfo
     Uint32 resolve_layer;            /**< The layer index of the resolve texture to use for the resolve operation. Ignored if a RESOLVE* store_op is not used. */
     bool cycle;                      /**< true cycles the texture if the texture is bound and load_op is not LOAD */
     bool cycle_resolve_texture;      /**< true cycles the resolve texture if the resolve texture is bound. Ignored if a RESOLVE* store_op is not used. */
-    bool read_in_pass;               /**< On the first color target only: the pass draws with pipelines created with SDL_GPUGraphicsPipelineTargetInfo::read_in_pass, which read this target in rasterization order as each fragment's earlier draws left it. Needs SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN, one sample, no resolve, and a texture made by SDL_CreateGPUTexture. */
+    bool read_in_pass;               /**< On the first color target only: the pass draws with pipelines created with SDL_GPUGraphicsPipelineTargetInfo::read_in_pass, which read this target as the pass's earlier draws left it: every earlier fragment where SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_ORDERED_BOOLEAN is set, else the draws before the last SDL_SyncGPUColorTargetRead. Needs SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN, one sample, no resolve, and a texture made by SDL_CreateGPUTexture. */
     Uint8 padding2;
 } SDL_GPUColorTargetInfo;
 
@@ -2580,7 +2580,11 @@ extern SDL_DECLSPEC SDL_GPUShaderFormat SDLCALL SDL_GetGPUShaderFormats(SDL_GPUD
  * ```
  *
  * `SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN`: true when render
- * passes and pipelines may set `read_in_pass` (Vulkan with
+ * passes and pipelines may set `read_in_pass` (Vulkan).
+ *
+ * `SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_ORDERED_BOOLEAN`: true when
+ * an in-pass read sees every earlier fragment of the pass without
+ * SDL_SyncGPUColorTargetRead (Vulkan with
  * VK_EXT_rasterization_order_attachment_access).
  *
  * \param device a GPU context to query.
@@ -2598,6 +2602,7 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
 #define SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING     "SDL.gpu.device.driver_version"
 #define SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING        "SDL.gpu.device.driver_info"
 #define SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN "SDL.gpu.device.color_target_read_in_pass"
+#define SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_ORDERED_BOOLEAN "SDL.gpu.device.color_target_read_in_pass_ordered"
 
 
 /* State Creation */
@@ -3581,6 +3586,17 @@ extern SDL_DECLSPEC void SDLCALL SDL_DrawGPUIndexedPrimitives(
     Uint32 first_index,
     Sint32 vertex_offset,
     Uint32 first_instance);
+
+/**
+ * Makes the color target writes of the draws recorded so far in a render pass
+ * begun with SDL_GPUColorTargetInfo::read_in_pass visible to the in-pass
+ * reads of the draws after it. Does nothing where
+ * SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_ORDERED_BOOLEAN is set.
+ *
+ * \param render_pass a render pass handle.
+ */
+extern SDL_DECLSPEC void SDLCALL SDL_SyncGPUColorTargetRead(
+    SDL_GPURenderPass *render_pass);
 
 /**
  * Draws data using bound graphics state.

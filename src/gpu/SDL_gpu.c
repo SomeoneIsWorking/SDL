@@ -2348,6 +2348,23 @@ void SDL_DrawGPUIndexedPrimitives(
         first_instance);
 }
 
+void SDL_SyncGPUColorTargetRead(
+    SDL_GPURenderPass *render_pass)
+{
+    CHECK_PARAM(render_pass == NULL) {
+        SDL_InvalidParamError("render_pass");
+        return;
+    }
+
+    if (RENDERPASS_DEVICE->debug_mode) {
+        CHECK_RENDERPASS
+    }
+
+    if (RENDERPASS_DEVICE->SyncColorTargetRead != NULL) {
+        RENDERPASS_DEVICE->SyncColorTargetRead(RENDERPASS_COMMAND_BUFFER);
+    }
+}
+
 void SDL_DrawGPUPrimitives(
     SDL_GPURenderPass *render_pass,
     Uint32 num_vertices,

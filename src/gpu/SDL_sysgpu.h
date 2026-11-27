@@ -853,6 +853,10 @@ struct SDL_GPUDevice
         Sint32 vertexOffset,
         Uint32 firstInstance);
 
+    // Optional: a backend without it orders in-pass color target reads itself.
+    void (*SyncColorTargetRead)(
+        SDL_GPUCommandBuffer *commandBuffer);
+
     void (*DrawPrimitives)(
         SDL_GPUCommandBuffer *commandBuffer,
         Uint32 numVertices,

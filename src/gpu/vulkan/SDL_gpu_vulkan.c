@@ -1149,7 +1149,7 @@ struct VulkanRenderer
     bool supportsPortabilityEnumeration;
     bool supportsFillModeNonSolid;
     bool supportsMultiDrawIndirect;
-    bool supportsColorTargetReadInPass;
+    bool colorTargetReadsOrdered; // rasterization-order input attachments: no SDL_SyncGPUColorTargetRead needed
 
     VulkanMemoryAllocator *memoryAllocator;
     VkPhysicalDeviceMemoryProperties memoryProperties;
@@ -5565,6 +5565,32 @@ static void VULKAN_DrawIndexedPrimitives(
         firstInstance);
 }
 
+static void VULKAN_SyncColorTargetRead(
+    SDL_GPUCommandBuffer *commandBuffer)
+{
+    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
+    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+    if (renderer->colorTargetReadsOrdered) {
+        return;
+    }
+    VkMemoryBarrier barrier;
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.pNext = NULL;
+    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
+    renderer->vkCmdPipelineBarrier(
+        vulkanCommandBuffer->commandBuffer,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_DEPENDENCY_BY_REGION_BIT,
+        1,
+        &barrier,
+        0,
+        NULL,
+        0,
+        NULL);
+}
+
 static void VULKAN_DrawPrimitives(
     SDL_GPUCommandBuffer *commandBuffer,
     Uint32 numVertices,
@@ -5851,9 +5877,7 @@ static VulkanTexture *VULKAN_INTERNAL_CreateTexture(
     }
     if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) {
         vkUsageFlags |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        if (renderer->supportsColorTargetReadInPass) {
-            vkUsageFlags |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
-        }
+        vkUsageFlags |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     }
     if (createinfo->usage & SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET) {
         vkUsageFlags |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
@@ -6193,17 +6217,33 @@ static VulkanTextureSubresource *VULKAN_INTERNAL_PrepareTextureSubresourceForWri
     return textureSubresource;
 }
 
-// With readInPass, color target 0 is also input attachment 0, read in rasterization order.
+// With readInPass, color target 0 is also input attachment 0: read in rasterization order where the device orders
+// it, else through the self-dependency SDL_SyncGPUColorTargetRead's barrier needs.
 static void VULKAN_INTERNAL_ReadColorTargetInPass(
+    VulkanRenderer *renderer,
     VkSubpassDescription *subpass,
     VkAttachmentReference *colorAttachmentReferences,
-    VkAttachmentReference *inputAttachmentReference)
+    VkAttachmentReference *inputAttachmentReference,
+    VkRenderPassCreateInfo *renderPassCreateInfo,
+    VkSubpassDependency *selfDependency)
 {
     colorAttachmentReferences[0].layout = VK_IMAGE_LAYOUT_GENERAL;
     *inputAttachmentReference = colorAttachmentReferences[0];
-    subpass->flags = VK_SUBPASS_DESCRIPTION_RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_BIT_EXT;
     subpass->inputAttachmentCount = 1;
     subpass->pInputAttachments = inputAttachmentReference;
+    if (renderer->colorTargetReadsOrdered) {
+        subpass->flags = VK_SUBPASS_DESCRIPTION_RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_BIT_EXT;
+        return;
+    }
+    selfDependency->srcSubpass = 0;
+    selfDependency->dstSubpass = 0;
+    selfDependency->srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    selfDependency->dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    selfDependency->srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    selfDependency->dstAccessMask = VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
+    selfDependency->dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+    renderPassCreateInfo->dependencyCount = 1;
+    renderPassCreateInfo->pDependencies = selfDependency;
 }
 
 static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
@@ -6218,6 +6258,7 @@ static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
     VkAttachmentReference resolveReferences[MAX_COLOR_TARGET_BINDINGS];
     VkAttachmentReference depthStencilAttachmentReference;
     VkAttachmentReference inputAttachmentReference;
+    VkSubpassDependency selfDependency;
     VkRenderPassCreateInfo renderPassCreateInfo;
     VkSubpassDescription subpass;
     VkRenderPass renderPass;
@@ -6279,10 +6320,6 @@ static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
     subpass.preserveAttachmentCount = 0;
     subpass.pPreserveAttachments = NULL;
 
-    if (numColorTargets > 0 && colorTargetInfos[0].read_in_pass) {
-        VULKAN_INTERNAL_ReadColorTargetInPass(&subpass, colorAttachmentReferences, &inputAttachmentReference);
-    }
-
     if (depthStencilTargetInfo == NULL) {
         subpass.pDepthStencilAttachment = NULL;
     } else {
@@ -6322,6 +6359,10 @@ static VkRenderPass VULKAN_INTERNAL_CreateRenderPass(
     renderPassCreateInfo.dependencyCount = 0;
     renderPassCreateInfo.pDependencies = NULL;
 
+    if (numColorTargets > 0 && colorTargetInfos[0].read_in_pass) {
+        VULKAN_INTERNAL_ReadColorTargetInPass(renderer, &subpass, colorAttachmentReferences, &inputAttachmentReference, &renderPassCreateInfo, &selfDependency);
+    }
+
     vulkanResult = renderer->vkCreateRenderPass(
         renderer->logicalDevice,
         &renderPassCreateInfo,
@@ -6342,6 +6383,7 @@ static VkRenderPass VULKAN_INTERNAL_CreateTransientRenderPass(
     VkAttachmentReference colorAttachmentReferences[MAX_COLOR_TARGET_BINDINGS];
     VkAttachmentReference depthStencilAttachmentReference;
     VkAttachmentReference inputAttachmentReference;
+    VkSubpassDependency selfDependency;
     SDL_GPUColorTargetDescription attachmentDescription;
     VkSubpassDescription subpass;
     VkRenderPassCreateInfo renderPassCreateInfo;
@@ -6381,10 +6423,6 @@ static VkRenderPass VULKAN_INTERNAL_CreateTransientRenderPass(
     subpass.preserveAttachmentCount = 0;
     subpass.pPreserveAttachments = NULL;
 
-    if (targetInfo.num_color_targets > 0 && targetInfo.read_in_pass) {
-        VULKAN_INTERNAL_ReadColorTargetInPass(&subpass, colorAttachmentReferences, &inputAttachmentReference);
-    }
-
     if (targetInfo.has_depth_stencil_target) {
         attachmentDescriptions[attachmentDescriptionCount].flags = 0;
         attachmentDescriptions[attachmentDescriptionCount].format = SDLToVK_TextureFormat[targetInfo.depth_stencil_format];
@@ -6418,6 +6456,10 @@ static VkRenderPass VULKAN_INTERNAL_CreateTransientRenderPass(
     renderPassCreateInfo.pSubpasses = &subpass;
     renderPassCreateInfo.dependencyCount = 0;
     renderPassCreateInfo.pDependencies = NULL;
+
+    if (targetInfo.num_color_targets > 0 && targetInfo.read_in_pass) {
+        VULKAN_INTERNAL_ReadColorTargetInPass(renderer, &subpass, colorAttachmentReferences, &inputAttachmentReference, &renderPassCreateInfo, &selfDependency);
+    }
 
     result = renderer->vkCreateRenderPass(
         renderer->logicalDevice,
@@ -6473,12 +6515,12 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
 
     VulkanRenderer *renderer = (VulkanRenderer *)driverData;
 
-    if (createinfo->target_info.read_in_pass && (!renderer->supportsColorTargetReadInPass || createinfo->target_info.num_color_targets == 0)) {
+    if (createinfo->target_info.read_in_pass && createinfo->target_info.num_color_targets == 0) {
         SDL_stack_free(vertexInputBindingDescriptions);
         SDL_stack_free(vertexInputAttributeDescriptions);
         SDL_stack_free(colorBlendAttachmentStates);
         SDL_free(graphicsPipeline);
-        SET_STRING_ERROR_AND_RETURN("read_in_pass needs a color target and SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN", NULL);
+        SET_STRING_ERROR_AND_RETURN("read_in_pass needs a color target", NULL);
     }
 
     // Create a "compatible" render pass
@@ -6670,7 +6712,7 @@ static SDL_GPUGraphicsPipeline *VULKAN_CreateGraphicsPipeline(
 
     colorBlendStateCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     colorBlendStateCreateInfo.pNext = NULL;
-    colorBlendStateCreateInfo.flags = createinfo->target_info.read_in_pass ? VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT : 0;
+    colorBlendStateCreateInfo.flags = createinfo->target_info.read_in_pass && renderer->colorTargetReadsOrdered ? VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT : 0;
     colorBlendStateCreateInfo.attachmentCount =
         createinfo->target_info.num_color_targets;
     colorBlendStateCreateInfo.pAttachments =
@@ -7387,8 +7429,8 @@ static VkRenderPass VULKAN_INTERNAL_FetchRenderPass(
     key.numColorTargets = numColorTargets;
     key.readInPass = numColorTargets > 0 && colorTargetInfos[0].read_in_pass;
 
-    if (key.readInPass && (!renderer->supportsColorTargetReadInPass || key.sampleCount != VK_SAMPLE_COUNT_1_BIT || colorTargetInfos[0].resolve_texture != NULL)) {
-        SET_STRING_ERROR_AND_RETURN("read_in_pass needs SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN, one sample and no resolve", VK_NULL_HANDLE);
+    if (key.readInPass && (key.sampleCount != VK_SAMPLE_COUNT_1_BIT || colorTargetInfos[0].resolve_texture != NULL)) {
+        SET_STRING_ERROR_AND_RETURN("read_in_pass needs one sample and no resolve", VK_NULL_HANDLE);
     }
 
     if (depthStencilTargetInfo == NULL) {
@@ -12620,7 +12662,7 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
         supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         supported.pNext = &rasterizationOrder;
         renderer->vkGetPhysicalDeviceFeatures2KHR(renderer->physicalDevice, &supported);
-        renderer->supportsColorTargetReadInPass = rasterizationOrder.rasterizationOrderColorAttachmentAccess == VK_TRUE;
+        renderer->colorTargetReadsOrdered = rasterizationOrder.rasterizationOrderColorAttachmentAccess == VK_TRUE;
     }
     // Only the color access is enabled.
     rasterizationOrder.rasterizationOrderDepthAttachmentAccess = VK_FALSE;
@@ -12734,7 +12776,7 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
         deviceCreateInfo.pEnabledFeatures = &features->desiredVulkan10DeviceFeatures;
     }
 
-    if (renderer->supportsColorTargetReadInPass) {
+    if (renderer->colorTargetReadsOrdered) {
         rasterizationOrder.pNext = (void *)deviceCreateInfo.pNext;
         deviceCreateInfo.pNext = &rasterizationOrder;
     }
@@ -13025,11 +13067,16 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     SDL_SetBooleanProperty(
         renderer->props,
         SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN,
-        renderer->supportsColorTargetReadInPass);
+        true);
+    SDL_SetBooleanProperty(
+        renderer->props,
+        SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_ORDERED_BOOLEAN,
+        renderer->colorTargetReadsOrdered);
 
     // FIXME: just move this into this function
     result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
     ASSIGN_DRIVER(VULKAN)
+    result->SyncColorTargetRead = VULKAN_SyncColorTargetRead;
 
     result->driverData = (SDL_GPURenderer *)renderer;
     result->shader_formats = SDL_GPU_SHADERFORMAT_SPIRV;
