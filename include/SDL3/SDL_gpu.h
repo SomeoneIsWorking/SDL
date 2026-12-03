@@ -3630,8 +3630,8 @@ extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUTimestampPool(
 
 /**
  * Records the GPU time at which all work recorded before it in the command
- * buffer has finished into slot `index`, resetting the slot first. Must be
- * called outside any pass.
+ * buffer has finished into slot `index`, which must be unwritten: new, or
+ * read since its last write. Must be called outside any pass.
  *
  * \param command_buffer a command buffer.
  * \param pool the pool.
@@ -3644,7 +3644,8 @@ extern SDL_DECLSPEC void SDLCALL SDL_WriteGPUTimestamp(
 
 /**
  * Reads `count` slots from `first` as nanoseconds on one GPU clock, without
- * waiting. Only differences between slots written on one queue mean anything.
+ * waiting, and leaves them unwritten. Only differences between slots written
+ * on one queue mean anything.
  *
  * \param device a GPU context.
  * \param pool the pool.

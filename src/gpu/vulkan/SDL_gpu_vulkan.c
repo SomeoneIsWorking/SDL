@@ -64,6 +64,8 @@ typedef struct VulkanExtensions
     // Only required for reading a color target in-pass; the ARM name is the same extension
     Uint8 EXT_rasterization_order_attachment_access;
     Uint8 ARM_rasterization_order_attachment_access;
+    // Only required for timestamps: a slot is reset on the host once read
+    Uint8 EXT_host_query_reset;
 } VulkanExtensions;
 
 // Defines
@@ -1151,6 +1153,7 @@ struct VulkanRenderer
     bool supportsMultiDrawIndirect;
     bool colorTargetReadsOrdered; // rasterization-order input attachments: no SDL_SyncGPUColorTargetRead needed
     Uint64 timestampMask; // the queue family's valid timestamp bits; 0 when it has no timestamps
+    bool hostQueryReset;  // VK_EXT_host_query_reset enabled: timestamps need it
 
     VulkanMemoryAllocator *memoryAllocator;
     VkPhysicalDeviceMemoryProperties memoryProperties;
@@ -9974,6 +9977,7 @@ static SDL_GPUTimestampPool *VULKAN_CreateTimestampPool(
     VkQueryPool pool;
     VkResult result = renderer->vkCreateQueryPool(renderer->logicalDevice, &info, NULL, &pool);
     CHECK_VULKAN_ERROR_AND_RETURN(result, vkCreateQueryPool, NULL);
+    renderer->vkResetQueryPoolEXT(renderer->logicalDevice, pool, 0, count);
     VulkanTimestampPool *timestamps = SDL_malloc(sizeof(VulkanTimestampPool));
     if (timestamps == NULL) {
         renderer->vkDestroyQueryPool(renderer->logicalDevice, pool, NULL);
@@ -10006,7 +10010,6 @@ static void VULKAN_WriteTimestamp(
         SDL_SetError("timestamp slot %u past the pool's %u", index, timestamps->count);
         return;
     }
-    renderer->vkCmdResetQueryPool(vulkanCommandBuffer->commandBuffer, timestamps->pool, index, 1);
     renderer->vkCmdWriteTimestamp(vulkanCommandBuffer->commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamps->pool, index);
 }
 
@@ -10035,6 +10038,7 @@ static bool VULKAN_GetTimestamps(
         return false;
     }
     CHECK_VULKAN_ERROR_AND_RETURN(result, vkGetQueryPoolResults, false);
+    renderer->vkResetQueryPoolEXT(renderer->logicalDevice, timestamps->pool, first, count);
     const double period = renderer->physicalDeviceProperties.properties.limits.timestampPeriod;
     for (Uint32 i = 0; i < count; i += 1) {
         nanoseconds[i] = (Uint64)((double)(nanoseconds[i] & renderer->timestampMask) * period);
@@ -11486,7 +11490,7 @@ static inline Uint8 CheckDeviceExtensions(
         supports->ext = 1;                   \
     }
         CHECK(KHR_swapchain)
-        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr) else CHECK(EXT_rasterization_order_attachment_access) else CHECK(ARM_rasterization_order_attachment_access)
+        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr) else CHECK(EXT_rasterization_order_attachment_access) else CHECK(ARM_rasterization_order_attachment_access) else CHECK(EXT_host_query_reset)
 #undef CHECK
     }
     if (supports->EXT_rasterization_order_attachment_access) {
@@ -11507,7 +11511,8 @@ static inline Uint32 GetDeviceExtensionCount(VulkanExtensions *supports)
         supports->MSFT_layered_driver +
         supports->EXT_texture_compression_astc_hdr +
         supports->EXT_rasterization_order_attachment_access +
-        supports->ARM_rasterization_order_attachment_access);
+        supports->ARM_rasterization_order_attachment_access +
+        supports->EXT_host_query_reset);
 }
 
 static inline void CreateDeviceExtensionArray(
@@ -11527,6 +11532,7 @@ static inline void CreateDeviceExtensionArray(
     CHECK(EXT_texture_compression_astc_hdr)
     CHECK(EXT_rasterization_order_attachment_access)
     CHECK(ARM_rasterization_order_attachment_access)
+    CHECK(EXT_host_query_reset)
 #undef CHECK
 }
 
@@ -12767,6 +12773,19 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
     rasterizationOrder.rasterizationOrderDepthAttachmentAccess = VK_FALSE;
     rasterizationOrder.rasterizationOrderStencilAttachmentAccess = VK_FALSE;
 
+    // A custom Vulkan 1.2 feature chain would carry hostQueryReset itself; timestamps stay off there.
+    VkPhysicalDeviceHostQueryResetFeaturesEXT hostQueryReset;
+    SDL_zero(hostQueryReset);
+    hostQueryReset.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT;
+    if (renderer->supports.EXT_host_query_reset && !features->usesCustomVulkanOptions && renderer->vkGetPhysicalDeviceFeatures2KHR != NULL) {
+        VkPhysicalDeviceFeatures2 supported;
+        SDL_zero(supported);
+        supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        supported.pNext = &hostQueryReset;
+        renderer->vkGetPhysicalDeviceFeatures2KHR(renderer->physicalDevice, &supported);
+        renderer->hostQueryReset = hostQueryReset.hostQueryReset == VK_TRUE;
+    }
+
     // creating the logical device
 
     deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -12878,6 +12897,10 @@ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
     if (renderer->colorTargetReadsOrdered) {
         rasterizationOrder.pNext = (void *)deviceCreateInfo.pNext;
         deviceCreateInfo.pNext = &rasterizationOrder;
+    }
+    if (renderer->hostQueryReset) {
+        hostQueryReset.pNext = (void *)deviceCreateInfo.pNext;
+        deviceCreateInfo.pNext = &hostQueryReset;
     }
 
     vulkanResult = renderer->vkCreateDevice(
@@ -13174,13 +13197,13 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
     SDL_SetBooleanProperty(
         renderer->props,
         SDL_PROP_GPU_DEVICE_TIMESTAMPS_BOOLEAN,
-        renderer->timestampMask != 0);
+        renderer->timestampMask != 0 && renderer->hostQueryReset);
 
     // FIXME: just move this into this function
     result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
     ASSIGN_DRIVER(VULKAN)
     result->SyncColorTargetRead = VULKAN_SyncColorTargetRead;
-    if (renderer->timestampMask != 0) {
+    if (renderer->timestampMask != 0 && renderer->hostQueryReset) {
         result->CreateTimestampPool = VULKAN_CreateTimestampPool;
         result->ReleaseTimestampPool = VULKAN_ReleaseTimestampPool;
         result->WriteTimestamp = VULKAN_WriteTimestamp;
