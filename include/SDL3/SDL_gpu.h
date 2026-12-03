@@ -2603,6 +2603,7 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
 #define SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING        "SDL.gpu.device.driver_info"
 #define SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_BOOLEAN "SDL.gpu.device.color_target_read_in_pass"
 #define SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_ORDERED_BOOLEAN "SDL.gpu.device.color_target_read_in_pass_ordered"
+#define SDL_PROP_GPU_DEVICE_TIMESTAMPS_BOOLEAN "SDL.gpu.device.timestamps"
 
 
 /* State Creation */
@@ -3597,6 +3598,68 @@ extern SDL_DECLSPEC void SDLCALL SDL_DrawGPUIndexedPrimitives(
  */
 extern SDL_DECLSPEC void SDLCALL SDL_SyncGPUColorTargetRead(
     SDL_GPURenderPass *render_pass);
+
+/**
+ * A pool of GPU timestamp slots, written by SDL_WriteGPUTimestamp and read by
+ * SDL_GetGPUTimestamps. Needs SDL_PROP_GPU_DEVICE_TIMESTAMPS_BOOLEAN.
+ */
+typedef struct SDL_GPUTimestampPool SDL_GPUTimestampPool;
+
+/**
+ * Creates a pool of `count` timestamp slots.
+ *
+ * \param device a GPU context.
+ * \param count the number of slots.
+ * \returns the pool, or NULL on failure or where the device has no
+ *          timestamps; call SDL_GetError() for more information.
+ */
+extern SDL_DECLSPEC SDL_GPUTimestampPool *SDLCALL SDL_CreateGPUTimestampPool(
+    SDL_GPUDevice *device,
+    Uint32 count);
+
+/**
+ * Frees a timestamp pool. No command buffer that writes it may still be
+ * pending.
+ *
+ * \param device a GPU context.
+ * \param pool the pool.
+ */
+extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPUTimestampPool(
+    SDL_GPUDevice *device,
+    SDL_GPUTimestampPool *pool);
+
+/**
+ * Records the GPU time at which all work recorded before it in the command
+ * buffer has finished into slot `index`, resetting the slot first. Must be
+ * called outside any pass.
+ *
+ * \param command_buffer a command buffer.
+ * \param pool the pool.
+ * \param index the slot.
+ */
+extern SDL_DECLSPEC void SDLCALL SDL_WriteGPUTimestamp(
+    SDL_GPUCommandBuffer *command_buffer,
+    SDL_GPUTimestampPool *pool,
+    Uint32 index);
+
+/**
+ * Reads `count` slots from `first` as nanoseconds on one GPU clock, without
+ * waiting. Only differences between slots written on one queue mean anything.
+ *
+ * \param device a GPU context.
+ * \param pool the pool.
+ * \param first the first slot.
+ * \param count the number of slots.
+ * \param nanoseconds receives `count` times.
+ * \returns true when every slot was written by work the GPU finished, false
+ *          otherwise.
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_GetGPUTimestamps(
+    SDL_GPUDevice *device,
+    SDL_GPUTimestampPool *pool,
+    Uint32 first,
+    Uint32 count,
+    Uint64 *nanoseconds);
 
 /**
  * Draws data using bound graphics state.

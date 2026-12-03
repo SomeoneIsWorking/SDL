@@ -1150,6 +1150,7 @@ struct VulkanRenderer
     bool supportsFillModeNonSolid;
     bool supportsMultiDrawIndirect;
     bool colorTargetReadsOrdered; // rasterization-order input attachments: no SDL_SyncGPUColorTargetRead needed
+    Uint64 timestampMask; // the queue family's valid timestamp bits; 0 when it has no timestamps
 
     VulkanMemoryAllocator *memoryAllocator;
     VkPhysicalDeviceMemoryProperties memoryProperties;
@@ -9954,6 +9955,93 @@ static void VULKAN_ReleaseFence(
     }
 }
 
+typedef struct VulkanTimestampPool
+{
+    VkQueryPool pool;
+    Uint32 count;
+} VulkanTimestampPool;
+
+static SDL_GPUTimestampPool *VULKAN_CreateTimestampPool(
+    SDL_GPURenderer *driverData,
+    Uint32 count)
+{
+    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+    VkQueryPoolCreateInfo info;
+    SDL_zero(info);
+    info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    info.queryCount = count;
+    VkQueryPool pool;
+    VkResult result = renderer->vkCreateQueryPool(renderer->logicalDevice, &info, NULL, &pool);
+    CHECK_VULKAN_ERROR_AND_RETURN(result, vkCreateQueryPool, NULL);
+    VulkanTimestampPool *timestamps = SDL_malloc(sizeof(VulkanTimestampPool));
+    if (timestamps == NULL) {
+        renderer->vkDestroyQueryPool(renderer->logicalDevice, pool, NULL);
+        return NULL;
+    }
+    timestamps->pool = pool;
+    timestamps->count = count;
+    return (SDL_GPUTimestampPool *)timestamps;
+}
+
+static void VULKAN_ReleaseTimestampPool(
+    SDL_GPURenderer *driverData,
+    SDL_GPUTimestampPool *pool)
+{
+    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+    VulkanTimestampPool *timestamps = (VulkanTimestampPool *)pool;
+    renderer->vkDestroyQueryPool(renderer->logicalDevice, timestamps->pool, NULL);
+    SDL_free(timestamps);
+}
+
+static void VULKAN_WriteTimestamp(
+    SDL_GPUCommandBuffer *commandBuffer,
+    SDL_GPUTimestampPool *pool,
+    Uint32 index)
+{
+    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
+    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+    VulkanTimestampPool *timestamps = (VulkanTimestampPool *)pool;
+    if (index >= timestamps->count) {
+        SDL_SetError("timestamp slot %u past the pool's %u", index, timestamps->count);
+        return;
+    }
+    renderer->vkCmdResetQueryPool(vulkanCommandBuffer->commandBuffer, timestamps->pool, index, 1);
+    renderer->vkCmdWriteTimestamp(vulkanCommandBuffer->commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamps->pool, index);
+}
+
+static bool VULKAN_GetTimestamps(
+    SDL_GPURenderer *driverData,
+    SDL_GPUTimestampPool *pool,
+    Uint32 first,
+    Uint32 count,
+    Uint64 *nanoseconds)
+{
+    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
+    VulkanTimestampPool *timestamps = (VulkanTimestampPool *)pool;
+    if (count == 0 || first >= timestamps->count || count > timestamps->count - first) {
+        return SDL_SetError("timestamp slots %u..%u past the pool's %u", first, first + count, timestamps->count);
+    }
+    VkResult result = renderer->vkGetQueryPoolResults(
+        renderer->logicalDevice,
+        timestamps->pool,
+        first,
+        count,
+        sizeof(Uint64) * count,
+        nanoseconds,
+        sizeof(Uint64),
+        VK_QUERY_RESULT_64_BIT);
+    if (result == VK_NOT_READY) {
+        return false;
+    }
+    CHECK_VULKAN_ERROR_AND_RETURN(result, vkGetQueryPoolResults, false);
+    const double period = renderer->physicalDeviceProperties.properties.limits.timestampPeriod;
+    for (Uint32 i = 0; i < count; i += 1) {
+        nanoseconds[i] = (Uint64)((double)(nanoseconds[i] & renderer->timestampMask) * period);
+    }
+    return true;
+}
+
 static WindowData *VULKAN_INTERNAL_FetchWindowData(
     SDL_Window *window)
 {
@@ -12608,6 +12696,17 @@ static Uint8 VULKAN_INTERNAL_DeterminePhysicalDevice(VulkanRenderer *renderer, V
         renderer->physicalDevice,
         &renderer->memoryProperties);
 
+    {
+        Uint32 familyCount = 0;
+        renderer->vkGetPhysicalDeviceQueueFamilyProperties(renderer->physicalDevice, &familyCount, NULL);
+        VkQueueFamilyProperties *families = SDL_stack_alloc(VkQueueFamilyProperties, familyCount);
+        renderer->vkGetPhysicalDeviceQueueFamilyProperties(renderer->physicalDevice, &familyCount, families);
+        const Uint32 bits = renderer->queueFamilyIndex < familyCount ? families[renderer->queueFamilyIndex].timestampValidBits : 0;
+        SDL_stack_free(families);
+        const float period = renderer->physicalDeviceProperties.properties.limits.timestampPeriod;
+        renderer->timestampMask = (bits == 0 || period <= 0.0f) ? 0 : (bits >= 64 ? ~(Uint64)0 : (((Uint64)1 << bits) - 1));
+    }
+
     SDL_stack_free(physicalDevices);
     SDL_stack_free(physicalDeviceExtensions);
     return 1;
@@ -13072,11 +13171,21 @@ static SDL_GPUDevice *VULKAN_CreateDevice(bool debugMode, bool preferLowPower, S
         renderer->props,
         SDL_PROP_GPU_DEVICE_COLOR_TARGET_READ_IN_PASS_ORDERED_BOOLEAN,
         renderer->colorTargetReadsOrdered);
+    SDL_SetBooleanProperty(
+        renderer->props,
+        SDL_PROP_GPU_DEVICE_TIMESTAMPS_BOOLEAN,
+        renderer->timestampMask != 0);
 
     // FIXME: just move this into this function
     result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
     ASSIGN_DRIVER(VULKAN)
     result->SyncColorTargetRead = VULKAN_SyncColorTargetRead;
+    if (renderer->timestampMask != 0) {
+        result->CreateTimestampPool = VULKAN_CreateTimestampPool;
+        result->ReleaseTimestampPool = VULKAN_ReleaseTimestampPool;
+        result->WriteTimestamp = VULKAN_WriteTimestamp;
+        result->GetTimestamps = VULKAN_GetTimestamps;
+    }
 
     result->driverData = (SDL_GPURenderer *)renderer;
     result->shader_formats = SDL_GPU_SHADERFORMAT_SPIRV;

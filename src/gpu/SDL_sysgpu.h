@@ -1076,6 +1076,28 @@ struct SDL_GPUDevice
         SDL_GPURenderer *driverData,
         SDL_GPUFence *fence);
 
+    // Timestamps: NULL where the backend has none.
+
+    SDL_GPUTimestampPool *(*CreateTimestampPool)(
+        SDL_GPURenderer *driverData,
+        Uint32 count);
+
+    void (*ReleaseTimestampPool)(
+        SDL_GPURenderer *driverData,
+        SDL_GPUTimestampPool *pool);
+
+    void (*WriteTimestamp)(
+        SDL_GPUCommandBuffer *commandBuffer,
+        SDL_GPUTimestampPool *pool,
+        Uint32 index);
+
+    bool (*GetTimestamps)(
+        SDL_GPURenderer *driverData,
+        SDL_GPUTimestampPool *pool,
+        Uint32 first,
+        Uint32 count,
+        Uint64 *nanoseconds);
+
     // Feature Queries
 
     bool (*SupportsTextureFormat)(

@@ -1272,6 +1272,10 @@ SDL3_0.0.0 {
     SDL_LoadSurface;
     SDL_SetWindowFillDocument;
     SDL_SyncGPUColorTargetRead;
+    SDL_CreateGPUTimestampPool;
+    SDL_ReleaseGPUTimestampPool;
+    SDL_WriteGPUTimestamp;
+    SDL_GetGPUTimestamps;
     # extra symbols go here (don't modify this line)
   local: *;
 };
