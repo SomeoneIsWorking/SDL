@@ -582,16 +582,15 @@ static bool WASAPI_WaitDevice(SDL_AudioDevice *device)
                 return false;
             }
         } else {
+            /* Write whenever another period fits, before waiting, so each wakeup fills the buffer
+               rather than adding one period. A late wakeup then doesn't leave it empty. */
+            UINT32 padding = 0;
+            if (!WasapiFailed(device, IAudioClient_GetCurrentPadding(device->hidden->client, &padding)) &&
+                padding + (UINT32)device->sample_frames <= device->hidden->bufsize) {
+                break;
+            }
             DWORD waitResult = WaitForSingleObjectEx(device->hidden->event, 200, FALSE);
-            if (waitResult == WAIT_OBJECT_0) {
-                UINT32 padding = 0;
-                if (!WasapiFailed(device, IAudioClient_GetCurrentPadding(device->hidden->client, &padding))) {
-                    //SDL_Log("WASAPI EVENT! padding=%u maxpadding=%u", (unsigned int)padding, (unsigned int)maxpadding);
-                    if (padding <= (UINT32)device->sample_frames) {
-                        break;
-                    }
-                }
-            } else if (waitResult != WAIT_TIMEOUT) {
+            if (waitResult != WAIT_OBJECT_0 && waitResult != WAIT_TIMEOUT) {
                 //SDL_Log("WASAPI FAILED EVENT!");*/
                 IAudioClient_Stop(device->hidden->client);
                 return false;
@@ -799,8 +798,10 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
 #endif
 
 #ifdef __IAudioClient3_INTERFACE_DEFINED__
-    // Try querying IAudioClient3 if sharemode is AUDCLNT_SHAREMODE_SHARED
-    if (sharemode == AUDCLNT_SHAREMODE_SHARED) {
+    /* Try querying IAudioClient3 if sharemode is AUDCLNT_SHAREMODE_SHARED. Playback skips it: it
+       gives the smallest buffer the engine allows (three periods under Wine), and under Wine on
+       macOS a late wakeup then drains it before the next period lands, which crackles. */
+    if (sharemode == AUDCLNT_SHAREMODE_SHARED && device->recording) {
         IAudioClient3 *client3 = NULL;
         ret = IAudioClient_QueryInterface(client, &SDL_IID_IAudioClient3, (void **)&client3);
         if (SUCCEEDED(ret)) {
@@ -827,8 +828,11 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
     }
 #endif
 
-    if (!iaudioclient3_initialized)
-        ret = IAudioClient_Initialize(client, sharemode, streamflags, 0, 0, waveformat, NULL);
+    if (!iaudioclient3_initialized) {
+        // Playback asks for four periods of buffer, so it can stay a period or more ahead.
+        const REFERENCE_TIME duration = (!device->recording && sharemode == AUDCLNT_SHAREMODE_SHARED) ? default_period * 4 : 0;
+        ret = IAudioClient_Initialize(client, sharemode, streamflags, duration, 0, waveformat, NULL);
+    }
 
     if (FAILED(ret)) {
         return WIN_SetErrorFromHRESULT("WASAPI can't initialize audio client", ret);
@@ -844,6 +848,7 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
     if (FAILED(ret)) {
         return WIN_SetErrorFromHRESULT("WASAPI can't determine buffer size", ret);
     }
+    device->hidden->bufsize = bufsize;
 
     // Match the callback size to the period size to cut down on the number of
     // interrupts waited for in each call to WaitDevice
