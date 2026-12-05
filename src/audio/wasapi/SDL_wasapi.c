@@ -545,11 +545,37 @@ static Uint8 *WASAPI_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
         }
     }
 
+    device->hidden->stats.mix_start = SDL_GetTicksNS();
     return (Uint8 *)buffer;
+}
+
+static void WASAPI_ReportStats(SDL_AudioDevice *device)
+{
+    struct SDL_PrivateAudioData *h = device->hidden;
+    const Uint64 now = SDL_GetTicksNS();
+    if (h->stats.mix_start && now - h->stats.mix_start > h->stats.max_mix) {
+        h->stats.max_mix = now - h->stats.mix_start;
+    }
+    if (now < h->stats.next_report) {
+        return;
+    }
+    const double frames_per_ms = device->spec.freq / 1000.0;
+    SDL_IOprintf(h->stats.log, "%7.1fs %3d writes, %2d empty, lowest fill %5.1f ms of %5.1f, longest wait %5.1f ms, longest mix %5.1f ms\n",
+                 (now - h->stats.start) / 1e9, h->stats.writes, h->stats.empty,
+                 h->stats.min_padding / frames_per_ms, h->bufsize / frames_per_ms,
+                 h->stats.max_wait / 1e6, h->stats.max_mix / 1e6);
+    SDL_FlushIO(h->stats.log);
+    h->stats.next_report = now + SDL_NS_PER_SECOND;
+    h->stats.writes = h->stats.empty = 0;
+    h->stats.max_wait = h->stats.max_mix = 0;
+    h->stats.min_padding = h->bufsize;
 }
 
 static bool WASAPI_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buflen)
 {
+    if (device->hidden->stats.log) {
+        WASAPI_ReportStats(device);
+    }
     if (device->hidden->render && !SDL_GetAtomicInt(&device->hidden->device_disconnecting)) { // definitely activated?
         // WasapiFailed() will mark the device for reacquisition or removal elsewhere.
         WasapiFailed(device, IAudioRenderClient_ReleaseBuffer(device->hidden->render, device->sample_frames, 0));
@@ -559,6 +585,7 @@ static bool WASAPI_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int 
 
 static bool WASAPI_WaitDevice(SDL_AudioDevice *device)
 {
+    const Uint64 wait_start = SDL_GetTicksNS();
     // WaitDevice does not hold the device lock, so check for recovery/disconnect details here.
     while (RecoverWasapiIfLost(device) && device->hidden->client && device->hidden->event) {
         if (device->recording) {
@@ -587,6 +614,17 @@ static bool WASAPI_WaitDevice(SDL_AudioDevice *device)
             UINT32 padding = 0;
             if (!WasapiFailed(device, IAudioClient_GetCurrentPadding(device->hidden->client, &padding)) &&
                 padding + (UINT32)device->sample_frames <= device->hidden->bufsize) {
+                if (device->hidden->stats.log) {
+                    const Uint64 waited = SDL_GetTicksNS() - wait_start;
+                    if (waited > device->hidden->stats.max_wait) {
+                        device->hidden->stats.max_wait = waited;
+                    }
+                    if (padding < device->hidden->stats.min_padding) {
+                        device->hidden->stats.min_padding = padding;
+                    }
+                    device->hidden->stats.writes++;
+                    device->hidden->stats.empty += (padding == 0);
+                }
                 break;
             }
             DWORD waitResult = WaitForSingleObjectEx(device->hidden->event, 200, FALSE);
@@ -661,6 +699,9 @@ static void WASAPI_CloseDevice(SDL_AudioDevice *device)
 {
     if (device->hidden) {
         ResetWasapiDevice(device);
+        if (device->hidden->stats.log) {
+            SDL_CloseIO(device->hidden->stats.log);
+        }
         SDL_free(device->hidden->devid);
         SDL_free(device->hidden);
         device->hidden = NULL;
@@ -849,6 +890,14 @@ static bool mgmtthrtask_PrepDevice(void *userdata)
         return WIN_SetErrorFromHRESULT("WASAPI can't determine buffer size", ret);
     }
     device->hidden->bufsize = bufsize;
+    if (!device->recording && !device->hidden->stats.log) {
+        const char *path = SDL_getenv("SDL_WASAPI_STATS");
+        if (path && *path) {
+            device->hidden->stats.log = SDL_IOFromFile(path, "a");
+            device->hidden->stats.start = SDL_GetTicksNS();
+            device->hidden->stats.min_padding = bufsize;
+        }
+    }
 
     // Match the callback size to the period size to cut down on the number of
     // interrupts waited for in each call to WaitDevice

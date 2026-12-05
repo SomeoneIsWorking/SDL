@@ -41,6 +41,12 @@ struct SDL_PrivateAudioData
     bool coinitialized;
     int framesize;
     UINT32 bufsize; // the client's buffer, in sample frames
+    struct { // playback timing, logged once a second to $SDL_WASAPI_STATS when it's set
+        SDL_IOStream *log;
+        Uint64 start, next_report, mix_start, max_wait, max_mix;
+        UINT32 min_padding;
+        int writes, empty;
+    } stats;
     SDL_AtomicInt device_disconnecting;
     bool device_lost;
     bool device_dead;
