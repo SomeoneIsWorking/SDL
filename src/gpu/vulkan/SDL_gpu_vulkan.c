@@ -1009,6 +1009,9 @@ typedef struct VulkanCommandBuffer
     VkDescriptorSet fragmentResourceDescriptorSet;
     VkDescriptorSet fragmentUniformDescriptorSet;
 
+    // The layout each bound graphics set was written for; a pipeline whose set layout matches keeps the set
+    DescriptorSetLayout *graphicsDescriptorSetLayouts[4];
+
     VkDescriptorSet computeReadOnlyDescriptorSet;
     VkDescriptorSet computeReadWriteDescriptorSet;
     VkDescriptorSet computeUniformDescriptorSet;
@@ -5266,6 +5269,7 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+        commandBuffer->graphicsDescriptorSetLayouts[0] = descriptorSetLayout;
 
         for (Uint32 i = 0; i < resourceLayout->vertexSamplerCount; i += 1) {
             VkWriteDescriptorSet *currentWriteDescriptorSet = &writeDescriptorSets[writeCount];
@@ -5346,6 +5350,7 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+        commandBuffer->graphicsDescriptorSetLayouts[1] = descriptorSetLayout;
 
         for (Uint32 i = 0; i < resourceLayout->vertexUniformBufferCount; i += 1) {
             VkWriteDescriptorSet *currentWriteDescriptorSet = &writeDescriptorSets[writeCount];
@@ -5385,6 +5390,7 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+        commandBuffer->graphicsDescriptorSetLayouts[2] = descriptorSetLayout;
 
         for (Uint32 i = 0; i < resourceLayout->fragmentSamplerCount; i += 1) {
             VkWriteDescriptorSet *currentWriteDescriptorSet = &writeDescriptorSets[writeCount];
@@ -5488,6 +5494,7 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
             renderer,
             commandBuffer,
             descriptorSetLayout);
+        commandBuffer->graphicsDescriptorSetLayouts[3] = descriptorSetLayout;
 
         for (Uint32 i = 0; i < resourceLayout->fragmentUniformBufferCount; i += 1) {
             VkWriteDescriptorSet *currentWriteDescriptorSet = &writeDescriptorSets[writeCount];
@@ -5520,12 +5527,14 @@ static void VULKAN_INTERNAL_BindGraphicsDescriptorSets(
         dynamicOffsetCount += 1;
     }
 
-    renderer->vkUpdateDescriptorSets(
-        renderer->logicalDevice,
-        writeCount,
-        writeDescriptorSets,
-        0,
-        NULL);
+    if (writeCount > 0) {
+        renderer->vkUpdateDescriptorSets(
+            renderer->logicalDevice,
+            writeCount,
+            writeDescriptorSets,
+            0,
+            NULL);
+    }
 
     VkDescriptorSet sets[4];
     sets[0] = commandBuffer->vertexResourceDescriptorSet;
@@ -8108,7 +8117,11 @@ static void VULKAN_BeginRenderPass(
         vulkanCommandBuffer->colorAttachmentSubresourceCount += 1;
         if (i == 0) {
             // The view the framebuffer holds, after any cycle.
-            vulkanCommandBuffer->inputAttachmentView = colorTargetInfos[0].read_in_pass ? subresource->renderTargetViews[textureContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D ? colorTargetInfos[0].layer_or_depth_plane : 0] : VK_NULL_HANDLE;
+            VkImageView inputAttachmentView = colorTargetInfos[0].read_in_pass ? subresource->renderTargetViews[textureContainer->header.info.type == SDL_GPU_TEXTURETYPE_3D ? colorTargetInfos[0].layer_or_depth_plane : 0] : VK_NULL_HANDLE;
+            if (vulkanCommandBuffer->inputAttachmentView != inputAttachmentView) {
+                vulkanCommandBuffer->inputAttachmentView = inputAttachmentView;
+                vulkanCommandBuffer->needNewFragmentResourceDescriptorSet = true;
+            }
         }
         VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, subresource->parent);
         totalColorAttachmentCount += 1;
@@ -8278,6 +8291,7 @@ static void VULKAN_BindGraphicsPipeline(
         if (vulkanCommandBuffer->vertexUniformBuffers[i] == NULL) {
             vulkanCommandBuffer->vertexUniformBuffers[i] = VULKAN_INTERNAL_AcquireUniformBufferFromPool(
                 vulkanCommandBuffer);
+            vulkanCommandBuffer->needNewVertexUniformDescriptorSet = true;
         }
     }
 
@@ -8285,16 +8299,26 @@ static void VULKAN_BindGraphicsPipeline(
         if (vulkanCommandBuffer->fragmentUniformBuffers[i] == NULL) {
             vulkanCommandBuffer->fragmentUniformBuffers[i] = VULKAN_INTERNAL_AcquireUniformBufferFromPool(
                 vulkanCommandBuffer);
+            vulkanCommandBuffer->needNewFragmentUniformDescriptorSet = true;
         }
     }
 
-    // Mark bindings as needed
-    vulkanCommandBuffer->needNewVertexResourceDescriptorSet = true;
-    vulkanCommandBuffer->needNewFragmentResourceDescriptorSet = true;
-    vulkanCommandBuffer->needNewVertexUniformDescriptorSet = true;
-    vulkanCommandBuffer->needNewFragmentUniformDescriptorSet = true;
-    vulkanCommandBuffer->needNewVertexUniformOffsets = true;
-    vulkanCommandBuffer->needNewFragmentUniformOffsets = true;
+    /* A bound set stays valid across pipelines whose layout for that set is the same object (set layouts are
+     * deduplicated and there are no push constants, so equal set layouts make the pipeline layouts compatible
+     * for the set); its contents change only through the binding calls, which raise the flags themselves. */
+    DescriptorSetLayout *const *setLayouts = pipeline->resourceLayout->descriptorSetLayouts;
+    if (setLayouts[0] != vulkanCommandBuffer->graphicsDescriptorSetLayouts[0]) {
+        vulkanCommandBuffer->needNewVertexResourceDescriptorSet = true;
+    }
+    if (setLayouts[1] != vulkanCommandBuffer->graphicsDescriptorSetLayouts[1]) {
+        vulkanCommandBuffer->needNewVertexUniformDescriptorSet = true;
+    }
+    if (setLayouts[2] != vulkanCommandBuffer->graphicsDescriptorSetLayouts[2]) {
+        vulkanCommandBuffer->needNewFragmentResourceDescriptorSet = true;
+    }
+    if (setLayouts[3] != vulkanCommandBuffer->graphicsDescriptorSetLayouts[3]) {
+        vulkanCommandBuffer->needNewFragmentUniformDescriptorSet = true;
+    }
 }
 
 static void VULKAN_BindVertexBuffers(
@@ -8413,6 +8437,7 @@ static void VULKAN_EndRenderPass(
     vulkanCommandBuffer->vertexUniformDescriptorSet = VK_NULL_HANDLE;
     vulkanCommandBuffer->fragmentResourceDescriptorSet = VK_NULL_HANDLE;
     vulkanCommandBuffer->fragmentUniformDescriptorSet = VK_NULL_HANDLE;
+    SDL_zeroa(vulkanCommandBuffer->graphicsDescriptorSetLayouts);
 
     // Reset bind state
     SDL_zeroa(vulkanCommandBuffer->colorAttachmentSubresources);
@@ -9649,6 +9674,7 @@ static bool VULKAN_INTERNAL_AllocateCommandBuffer(
     commandBuffer->vertexUniformDescriptorSet = VK_NULL_HANDLE;
     commandBuffer->fragmentResourceDescriptorSet = VK_NULL_HANDLE;
     commandBuffer->fragmentUniformDescriptorSet = VK_NULL_HANDLE;
+    SDL_zeroa(commandBuffer->graphicsDescriptorSetLayouts);
 
     commandBuffer->computeReadOnlyDescriptorSet = VK_NULL_HANDLE;
     commandBuffer->computeReadWriteDescriptorSet = VK_NULL_HANDLE;
@@ -9858,6 +9884,7 @@ static SDL_GPUCommandBuffer *VULKAN_AcquireCommandBuffer(
     commandBuffer->vertexUniformDescriptorSet = VK_NULL_HANDLE;
     commandBuffer->fragmentResourceDescriptorSet = VK_NULL_HANDLE;
     commandBuffer->fragmentUniformDescriptorSet = VK_NULL_HANDLE;
+    SDL_zeroa(commandBuffer->graphicsDescriptorSetLayouts);
 
     commandBuffer->computeReadOnlyDescriptorSet = VK_NULL_HANDLE;
     commandBuffer->computeReadWriteDescriptorSet = VK_NULL_HANDLE;
