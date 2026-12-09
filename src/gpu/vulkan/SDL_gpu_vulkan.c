@@ -10711,7 +10711,22 @@ static VulkanFenceHandle *VULKAN_INTERNAL_AcquireFenceFromPool(
     VkFence fence;
     VkResult vulkanResult;
 
-    if (renderer->fencePool.availableFenceCount == 0) {
+    // A released acquired fence can still be pending: only a signaled one may be reset and reused
+    handle = NULL;
+    SDL_LockMutex(renderer->fencePool.lock);
+    for (Sint32 i = (Sint32)renderer->fencePool.availableFenceCount - 1; i >= 0; i -= 1) {
+        VulkanFenceHandle *candidate = renderer->fencePool.availableFences[i];
+        if (renderer->vkGetFenceStatus(renderer->logicalDevice, candidate->fence) == VK_SUCCESS) {
+            handle = candidate;
+            renderer->fencePool.availableFences[i] = renderer->fencePool.availableFences[renderer->fencePool.availableFenceCount - 1];
+            renderer->fencePool.availableFenceCount -= 1;
+            break;
+        }
+    }
+
+    if (handle == NULL) {
+        SDL_UnlockMutex(renderer->fencePool.lock);
+
         // Create fence
         fenceCreateInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fenceCreateInfo.pNext = NULL;
@@ -10730,11 +10745,6 @@ static VulkanFenceHandle *VULKAN_INTERNAL_AcquireFenceFromPool(
         SDL_SetAtomicInt(&handle->referenceCount, 0);
         return handle;
     }
-
-    SDL_LockMutex(renderer->fencePool.lock);
-
-    handle = renderer->fencePool.availableFences[renderer->fencePool.availableFenceCount - 1];
-    renderer->fencePool.availableFenceCount -= 1;
 
     vulkanResult = renderer->vkResetFences(
         renderer->logicalDevice,
