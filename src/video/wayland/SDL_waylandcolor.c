@@ -33,7 +33,6 @@ typedef struct Wayland_ColorInfoState
 {
     struct wp_image_description_v1 *wp_image_description;
     struct wp_image_description_info_v1 *wp_image_description_info;
-    struct wl_event_queue *queue;
 
     union
     {
@@ -52,8 +51,6 @@ typedef struct Wayland_ColorInfoState
     // The ICC fd is only valid if the size is non-zero.
     int icc_fd;
     Uint32 icc_size;
-
-    bool deferred_event_processing;
 } Wayland_ColorInfoState;
 
 static void Wayland_CancelColorInfoRequest(Wayland_ColorInfoState *state)
@@ -74,9 +71,6 @@ void Wayland_FreeColorInfoState(Wayland_ColorInfoState *state)
 {
     if (state) {
         Wayland_CancelColorInfoRequest(state);
-        if (state->queue) {
-            WAYLAND_wl_event_queue_destroy(state->queue);
-        }
 
         switch (state->object_type) {
         case WAYLAND_COLOR_OBJECT_TYPE_WINDOW:
@@ -121,6 +115,8 @@ static void image_description_info_handle_done(void *data,
             }
         } break;
     }
+
+    Wayland_FreeColorInfoState(state);
 }
 
 static void image_description_info_handle_icc_file(void *data,
@@ -221,29 +217,13 @@ static const struct wp_image_description_info_v1_listener image_description_info
     image_description_info_handle_target_max_fall
 };
 
-static void PumpColorspaceEvents(Wayland_ColorInfoState *state)
-{
-    SDL_VideoData *vid = SDL_GetVideoDevice()->internal;
-
-    // Run the image description sequence to completion in its own queue.
-    while (state->wp_image_description) {
-        WAYLAND_wl_display_dispatch_queue(vid->display, state->queue);
-    }
-
-    Wayland_FreeColorInfoState(state);
-}
-
 static void image_description_handle_failed(void *data,
                                             struct wp_image_description_v1 *wp_image_description_v1,
                                             uint32_t cause,
                                             const char *msg)
 {
     Wayland_ColorInfoState *state = (Wayland_ColorInfoState *)data;
-    Wayland_CancelColorInfoRequest(state);
-
-    if (state->deferred_event_processing) {
-        Wayland_FreeColorInfoState(state);
-    }
+    Wayland_FreeColorInfoState(state);
 }
 
 static void image_description_handle_ready2(void *data,
@@ -252,25 +232,8 @@ static void image_description_handle_ready2(void *data,
 {
     Wayland_ColorInfoState *state = (Wayland_ColorInfoState *)data;
 
-    /* If event processing was deferred, then the image description is on the default queue.
-     * Otherwise, it will inherit the queue from the image description object.
-     */
-    if (state->deferred_event_processing) {
-        SDL_VideoData *vid = SDL_GetVideoDevice()->internal;
-        state->queue = Wayland_DisplayCreateQueue(vid->display, "SDL Color Management Queue");
-
-        struct wl_proxy *image_desc_wrapper = WAYLAND_wl_proxy_create_wrapper(state->wp_image_description);
-        WAYLAND_wl_proxy_set_queue(image_desc_wrapper, state->queue);
-        state->wp_image_description_info = wp_image_description_v1_get_information((struct wp_image_description_v1 *)image_desc_wrapper);
-        WAYLAND_wl_proxy_wrapper_destroy(image_desc_wrapper);
-    } else {
-        state->wp_image_description_info = wp_image_description_v1_get_information(state->wp_image_description);
-    }
+    state->wp_image_description_info = wp_image_description_v1_get_information(state->wp_image_description);
     wp_image_description_info_v1_add_listener(state->wp_image_description_info, &image_description_info_listener, data);
-
-    if (state->deferred_event_processing) {
-        PumpColorspaceEvents(state);
-    }
 }
 
 static void image_description_handle_ready(void *data,
@@ -286,7 +249,10 @@ static const struct wp_image_description_v1_listener image_description_listener 
     image_description_handle_ready2
 };
 
-void Wayland_GetColorInfoForWindow(SDL_WindowData *window_data, bool defer_event_processing)
+/* The query completes on the default queue in later event pumps. Waiting for the answer inside an event handler
+ * stalled the event loop for as long as the compositor withheld it.
+ */
+void Wayland_GetColorInfoForWindow(SDL_WindowData *window_data)
 {
     // Cancel any pending request, as it is out-of-date.
     Wayland_FreeColorInfoState(window_data->color_info_state);
@@ -296,27 +262,12 @@ void Wayland_GetColorInfoForWindow(SDL_WindowData *window_data, bool defer_event
         window_data->color_info_state = state;
         state->window_data = window_data;
         state->object_type = WAYLAND_COLOR_OBJECT_TYPE_WINDOW;
-        state->deferred_event_processing = defer_event_processing;
-
-        if (!defer_event_processing) {
-            state->queue = Wayland_DisplayCreateQueue(window_data->waylandData->display, "SDL Color Management Queue");
-
-            struct wl_proxy *surface_feedback_wrapper = WAYLAND_wl_proxy_create_wrapper(window_data->wp_color_management_surface_feedback);
-            WAYLAND_wl_proxy_set_queue(surface_feedback_wrapper, state->queue);
-            state->wp_image_description = wp_color_management_surface_feedback_v1_get_preferred((struct wp_color_management_surface_feedback_v1 *)surface_feedback_wrapper);
-            WAYLAND_wl_proxy_wrapper_destroy(surface_feedback_wrapper);
-        } else {
-            state->wp_image_description = wp_color_management_surface_feedback_v1_get_preferred(window_data->wp_color_management_surface_feedback);
-        }
+        state->wp_image_description = wp_color_management_surface_feedback_v1_get_preferred(window_data->wp_color_management_surface_feedback);
         wp_image_description_v1_add_listener(state->wp_image_description, &image_description_listener, state);
-
-        if (!defer_event_processing) {
-            PumpColorspaceEvents(state);
-        }
     }
 }
 
-void Wayland_GetColorInfoForOutput(SDL_DisplayData *display_data, bool defer_event_processing)
+void Wayland_GetColorInfoForOutput(SDL_DisplayData *display_data)
 {
     // Cancel any pending request, as it is out-of-date.
     Wayland_FreeColorInfoState(display_data->color_info_state);
@@ -326,23 +277,8 @@ void Wayland_GetColorInfoForOutput(SDL_DisplayData *display_data, bool defer_eve
         display_data->color_info_state = state;
         state->display_data = display_data;
         state->object_type = WAYLAND_COLOR_OBJECT_TYPE_DISPLAY;
-        state->deferred_event_processing = defer_event_processing;
-
-        if (!defer_event_processing) {
-            state->queue = Wayland_DisplayCreateQueue(display_data->videodata->display, "SDL Color Management Queue");
-
-            struct wl_proxy *output_feedback_wrapper = WAYLAND_wl_proxy_create_wrapper(display_data->wp_color_management_output);
-            WAYLAND_wl_proxy_set_queue(output_feedback_wrapper, state->queue);
-            state->wp_image_description = wp_color_management_output_v1_get_image_description((struct wp_color_management_output_v1 *)output_feedback_wrapper);
-            WAYLAND_wl_proxy_wrapper_destroy(output_feedback_wrapper);
-        } else {
-            state->wp_image_description = wp_color_management_output_v1_get_image_description(display_data->wp_color_management_output);
-        }
+        state->wp_image_description = wp_color_management_output_v1_get_image_description(display_data->wp_color_management_output);
         wp_image_description_v1_add_listener(state->wp_image_description, &image_description_listener, state);
-
-        if (!defer_event_processing) {
-            PumpColorspaceEvents(state);
-        }
     }
 }
 

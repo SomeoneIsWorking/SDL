@@ -1101,7 +1101,7 @@ static void handle_wl_output_done(void *data, struct wl_output *output)
         // During initialization, the displays will be added after enumeration is complete.
         if (!video->initializing) {
             if (video->wp_color_manager_v1) {
-                Wayland_GetColorInfoForOutput(internal, false);
+                Wayland_GetColorInfoForOutput(internal);
             }
             internal->display = SDL_AddVideoDisplay(&internal->placeholder, true);
             SDL_free(internal->placeholder.name);
@@ -1150,7 +1150,7 @@ static void handle_output_image_description_changed(void *data,
                                                     struct wp_color_management_output_v1 *wp_color_management_output_v1)
 {
     SDL_DisplayData *display = (SDL_DisplayData *)data;
-    Wayland_GetColorInfoForOutput(display, false);
+    Wayland_GetColorInfoForOutput(display);
 }
 
 static const struct wp_color_management_output_v1_listener wp_color_management_output_listener = {
@@ -1191,9 +1191,9 @@ static bool Wayland_add_display(SDL_VideoData *d, uint32_t id, uint32_t version)
         data->wp_color_management_output = wp_color_manager_v1_get_output(data->videodata->wp_color_manager_v1, output);
         wp_color_management_output_v1_add_listener(data->wp_color_management_output, &wp_color_management_output_listener, data);
 
-        // If not initializing, this will be queried synchronously in wl_output.done.
+        // If not initializing, this is queried in wl_output.done.
         if (d->initializing) {
-            Wayland_GetColorInfoForOutput(data, true);
+            Wayland_GetColorInfoForOutput(data);
         }
     }
     return true;
@@ -1258,7 +1258,7 @@ static void Wayland_InitColorManager(SDL_VideoData *d)
         SDL_DisplayData *disp = d->output_list[i];
         disp->wp_color_management_output = wp_color_manager_v1_get_output(disp->videodata->wp_color_manager_v1, disp->output);
         wp_color_management_output_v1_add_listener(disp->wp_color_management_output, &wp_color_management_output_listener, disp);
-        Wayland_GetColorInfoForOutput(disp, true);
+        Wayland_GetColorInfoForOutput(disp);
     }
 }
 

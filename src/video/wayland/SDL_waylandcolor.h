@@ -29,7 +29,7 @@
 struct Wayland_ColorInfoState;
 
 extern void Wayland_FreeColorInfoState(struct Wayland_ColorInfoState *state);
-extern void Wayland_GetColorInfoForWindow(SDL_WindowData *window_data, bool defer_event_processing);
-extern void Wayland_GetColorInfoForOutput(SDL_DisplayData *display_data, bool defer_event_processing);
+extern void Wayland_GetColorInfoForWindow(SDL_WindowData *window_data);
+extern void Wayland_GetColorInfoForOutput(SDL_DisplayData *display_data);
 
 #endif // SDL_waylandcolor_h_
