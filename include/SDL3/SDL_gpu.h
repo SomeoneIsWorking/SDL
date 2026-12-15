@@ -4161,6 +4161,9 @@ extern SDL_DECLSPEC bool SDLCALL SDL_WindowSupportsGPUPresentMode(
  * parameters, you must call SDL_SetGPUSwapchainParameters after claiming the
  * window.
  *
+ * A window created with SDL_WINDOW_TRANSPARENT can be claimed only by a
+ * Vulkan device, whose swapchain then keeps the alpha drawn into it.
+ *
  * \param device a GPU context.
  * \param window an SDL_Window.
  * \returns true on success, or false on failure; call SDL_GetError() for more

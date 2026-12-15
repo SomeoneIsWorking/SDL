@@ -3238,8 +3238,9 @@ bool SDL_ClaimWindowForGPUDevice(
         return SDL_InvalidParamError("window");
     }
 
-    if ((window->flags & SDL_WINDOW_TRANSPARENT) != 0) {
-        return SDL_SetError("The GPU API doesn't support transparent windows");
+    // Vulkan's swapchain takes the window's alpha; D3D12 and Metal swapchains cannot.
+    if ((window->flags & SDL_WINDOW_TRANSPARENT) != 0 && SDL_strcmp(device->backend, "vulkan") != 0) {
+        return SDL_SetError("The GPU API doesn't support transparent windows on %s", device->backend);
     }
 
     return device->ClaimWindow(
