@@ -43,7 +43,9 @@ static PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = NULL;
 #include "SDL_gpu_vulkan_vkfuncs.h"
 
 #ifdef SDL_PLATFORM_LINUX
+#include <errno.h>
 #include <fcntl.h>
+#include <string.h>
 #include <unistd.h>
 #define HAVE_GPU_VULKAN_DMABUF
 #endif
@@ -5866,7 +5868,8 @@ static bool VULKAN_INTERNAL_ImportDmabufImage(
 
     ownFd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
     if (ownFd < 0) {
-        SET_STRING_ERROR_AND_RETURN("Could not duplicate the DMA-BUF's file descriptor", false);
+        const int why = errno;
+        SET_ERROR_AND_RETURN("Could not duplicate the DMA-BUF's file descriptor: %s", strerror(why), false);
     }
     fdProperties.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR;
     fdProperties.pNext = NULL;
