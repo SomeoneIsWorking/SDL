@@ -10480,18 +10480,24 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
         windowData->inFlightFences[windowData->frameCounter] = NULL;
     }
 
-    // Finally, try to acquire!
+    // Finally, try to acquire! Without blocking, an image the compositor still holds (an unmapped window never
+    // releases one) skips rendering instead of waiting on the compositor.
     while (true) {
         acquireResult = renderer->vkAcquireNextImageKHR(
             renderer->logicalDevice,
             windowData->swapchain,
-            SDL_MAX_UINT64,
+            block ? SDL_MAX_UINT64 : 0,
             windowData->imageAvailableSemaphore[windowData->frameCounter],
             VK_NULL_HANDLE,
             &swapchainImageIndex);
 
         if (acquireResult == VK_SUCCESS || acquireResult == VK_SUBOPTIMAL_KHR) {
             break;  // we got the next image!
+        }
+
+        if (acquireResult == VK_NOT_READY || acquireResult == VK_TIMEOUT) {
+            // Edge case, texture is filled in with NULL but not an error
+            return true;
         }
 
         // Surface lost — flag for surface + swapchain recreation on next call
