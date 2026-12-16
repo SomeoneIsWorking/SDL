@@ -79,6 +79,7 @@ typedef struct VulkanExtensions
 #define MAX_UBO_SECTION_SIZE          4096     // 4   KiB
 #define DESCRIPTOR_POOL_SIZE          128
 #define WINDOW_PROPERTY_DATA          "SDL.internal.gpu.vulkan.data"
+#define ACQUIRE_SLICE_NS              100000000 // 100 ms
 
 #define IDENTITY_SWIZZLE               \
     {                                  \
@@ -10484,16 +10485,24 @@ static bool VULKAN_INTERNAL_AcquireSwapchainTexture(
 
     // Finally, try to acquire!
     while (true) {
+        // Wait in slices: a compositor that dies holding an image never releases it
         acquireResult = renderer->vkAcquireNextImageKHR(
             renderer->logicalDevice,
             windowData->swapchain,
-            SDL_MAX_UINT64,
+            ACQUIRE_SLICE_NS,
             windowData->imageAvailableSemaphore[windowData->frameCounter],
             VK_NULL_HANDLE,
             &swapchainImageIndex);
 
         if (acquireResult == VK_SUCCESS || acquireResult == VK_SUBOPTIMAL_KHR) {
             break;  // we got the next image!
+        }
+
+        if (acquireResult == VK_TIMEOUT || acquireResult == VK_NOT_READY) {
+            if (SDL_IsVideoConnectionLost()) {
+                return SDL_SetError("The display server connection was lost");
+            }
+            continue;
         }
 
         // Surface lost — flag for surface + swapchain recreation on next call

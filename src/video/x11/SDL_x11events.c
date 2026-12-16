@@ -26,6 +26,7 @@
 #include <sys/time.h>
 #include <signal.h>
 #include <unistd.h>
+#include <poll.h>
 #include <limits.h> // For INT_MAX
 
 #include "SDL_x11video.h"
@@ -2260,6 +2261,15 @@ static bool X11_PollEvent(Display *display, XEvent *event)
     }
 
     return true;
+}
+
+bool X11_IsConnectionLost(SDL_VideoDevice *_this)
+{
+    struct pollfd pfd;
+    pfd.fd = ConnectionNumber(_this->internal->display);
+    pfd.events = 0;
+    pfd.revents = 0;
+    return poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
 }
 
 void X11_SendWakeupEvent(SDL_VideoDevice *_this, SDL_Window *window)

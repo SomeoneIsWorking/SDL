@@ -156,6 +156,7 @@ static SDL_VideoDevice *X11_CreateDevice(void)
     device->SetDisplayMode = X11_SetDisplayMode;
     device->SuspendScreenSaver = X11_SuspendScreenSaver;
     device->PumpEvents = X11_PumpEvents;
+    device->IsConnectionLost = X11_IsConnectionLost;
     device->WaitEventTimeout = X11_WaitEventTimeout;
     device->SendWakeupEvent = X11_SendWakeupEvent;
 

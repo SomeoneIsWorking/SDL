@@ -21,6 +21,8 @@
 
 #include "SDL_internal.h"
 
+#include <poll.h>
+
 #ifdef SDL_VIDEO_DRIVER_WAYLAND
 
 #include "../../core/unix/SDL_poll.h"
@@ -490,6 +492,19 @@ static void sync_done_handler(void *data, struct wl_callback *callback, uint32_t
 static struct wl_callback_listener sync_listener = {
     sync_done_handler
 };
+
+bool Wayland_IsConnectionLost(SDL_VideoDevice *_this)
+{
+    struct wl_display *display = _this->internal->display;
+    struct pollfd pfd;
+    if (WAYLAND_wl_display_get_error(display) != 0) {
+        return true;
+    }
+    pfd.fd = WAYLAND_wl_display_get_fd(display);
+    pfd.events = 0;
+    pfd.revents = 0;
+    return poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0;
+}
 
 void Wayland_SendWakeupEvent(SDL_VideoDevice *_this, SDL_Window *window)
 {

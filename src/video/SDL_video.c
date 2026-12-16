@@ -771,6 +771,11 @@ SDL_VideoDevice *SDL_GetVideoDevice(void)
     return _this;
 }
 
+bool SDL_IsVideoConnectionLost(void)
+{
+    return _this && _this->IsConnectionLost && _this->IsConnectionLost(_this);
+}
+
 bool SDL_OnVideoThread(void)
 {
     return (_this && SDL_GetCurrentThreadID() == _this->thread);
