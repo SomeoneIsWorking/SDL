@@ -2848,6 +2848,23 @@ extern SDL_DECLSPEC SDL_GPUShader * SDLCALL SDL_CreateGPUShader(
  * - `SDL_PROP_GPU_TEXTURE_CREATE_VULKAN_DMABUF_MODIFIER_NUMBER`: the plane's
  *   DRM format modifier. Defaults to zero, DRM_FORMAT_MOD_LINEAR.
  *
+ * With the metal driver, a texture can wrap one plane of an existing
+ * IOSurface (a video decoder's picture, another process's image) instead of
+ * allocating memory of its own:
+ *
+ * - `SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_POINTER`: the IOSurfaceRef.
+ *   The texture must be 2D with one level, one layer and one sample, and
+ *   SDL_GPU_TEXTUREUSAGE_SAMPLER must be its only usage;
+ *   SDL_CreateGPUTexture() fails otherwise, and when Metal cannot wrap the
+ *   plane in the format. Whatever wrote the pixels must have finished before
+ *   a command buffer that samples the texture is submitted, and must not
+ *   write them again until the GPU is done with it: a surface from a pool, such
+ *   as a CVPixelBuffer's, has to be kept out of the pool by the caller until
+ *   then.
+ * - `SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_PLANE_NUMBER`: the plane of
+ *   the surface to wrap. The texture's size and format are the plane's.
+ *   Defaults to zero.
+ *
  * \param device a GPU Context.
  * \param createinfo a struct describing the state of the texture to create.
  * \returns a texture object on success, or NULL on failure; call
@@ -2883,6 +2900,8 @@ extern SDL_DECLSPEC SDL_GPUTexture * SDLCALL SDL_CreateGPUTexture(
 #define SDL_PROP_GPU_TEXTURE_CREATE_VULKAN_DMABUF_OFFSET_NUMBER   "SDL.gpu.texture.create.vulkan.dmabuf.offset"
 #define SDL_PROP_GPU_TEXTURE_CREATE_VULKAN_DMABUF_PITCH_NUMBER    "SDL.gpu.texture.create.vulkan.dmabuf.pitch"
 #define SDL_PROP_GPU_TEXTURE_CREATE_VULKAN_DMABUF_MODIFIER_NUMBER "SDL.gpu.texture.create.vulkan.dmabuf.modifier"
+#define SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_POINTER       "SDL.gpu.texture.create.metal.iosurface"
+#define SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_PLANE_NUMBER  "SDL.gpu.texture.create.metal.iosurface.plane"
 
 /**
  * Creates a buffer object to be used in graphics or compute workflows.

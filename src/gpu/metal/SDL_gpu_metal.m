@@ -23,6 +23,7 @@
 
 #ifdef SDL_GPU_METAL
 
+#include <IOSurface/IOSurfaceRef.h>
 #include <Metal/Metal.h>
 #include <QuartzCore/CoreAnimation.h>
 
@@ -1422,6 +1423,46 @@ static SDL_GPUShader *METAL_CreateShader(
     }
 }
 
+// Wraps one plane of an IOSurface as `descriptor` describes it, in the surface's own memory.
+static id<MTLTexture> METAL_INTERNAL_WrapIOSurface(
+    MetalRenderer *renderer,
+    const SDL_GPUTextureCreateInfo *createinfo,
+    MTLTextureDescriptor *descriptor,
+    IOSurfaceRef surface)
+{
+    const Sint64 plane = SDL_GetNumberProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_PLANE_NUMBER, 0);
+    id<MTLTexture> texture;
+
+    if (createinfo->type != SDL_GPU_TEXTURETYPE_2D || createinfo->num_levels != 1 ||
+        createinfo->layer_count_or_depth != 1 || createinfo->sample_count != SDL_GPU_SAMPLECOUNT_1 ||
+        createinfo->usage != SDL_GPU_TEXTUREUSAGE_SAMPLER) {
+        SET_STRING_ERROR_AND_RETURN("An IOSurface texture is 2D with one level, one layer and one sample, and only sampled", nil);
+    }
+    if (plane < 0) {
+        SET_STRING_ERROR_AND_RETURN("An IOSurface has no plane below zero", nil);
+    }
+
+    // The surface's memory is the system's, never private to the GPU.
+    descriptor.storageMode = MTLStorageModeShared;
+#ifdef SDL_PLATFORM_MACOS
+    // Only Apple's own GPUs take shared textures on macOS.
+    descriptor.storageMode = MTLStorageModeManaged;
+    if (@available(macOS 10.15, *)) {
+        if ([renderer->device supportsFamily:MTLGPUFamilyApple1]) {
+            descriptor.storageMode = MTLStorageModeShared;
+        }
+    }
+#endif
+
+    texture = [renderer->device newTextureWithDescriptor:descriptor
+                                               iosurface:surface
+                                                   plane:(NSUInteger)plane];
+    if (texture == nil) {
+        SET_STRING_ERROR_AND_RETURN("Metal cannot wrap the IOSurface's plane as a texture of this format and size", nil);
+    }
+    return texture;
+}
+
 // This function assumes that it's called from within an autorelease pool
 static MetalTexture *METAL_INTERNAL_CreateTexture(
     MetalRenderer *renderer,
@@ -1429,6 +1470,7 @@ static MetalTexture *METAL_INTERNAL_CreateTexture(
 {
     MTLTextureDescriptor *textureDescriptor = [MTLTextureDescriptor new];
     id<MTLTexture> texture;
+    IOSurfaceRef surface;
     MetalTexture *metalTexture;
 
     textureDescriptor.textureType = SDLToMetal_TextureType(createinfo->type, createinfo->sample_count > SDL_GPU_SAMPLECOUNT_1);
@@ -1471,10 +1513,17 @@ static MetalTexture *METAL_INTERNAL_CreateTexture(
         textureDescriptor.usage |= MTLTextureUsageShaderWrite;
     }
 
-    texture = [renderer->device newTextureWithDescriptor:textureDescriptor];
-    if (texture == NULL) {
-        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Failed to create MTLTexture!");
-        return NULL;
+    surface = (IOSurfaceRef)SDL_GetPointerProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_POINTER, NULL);
+    if (surface != NULL) {
+        texture = METAL_INTERNAL_WrapIOSurface(renderer, createinfo, textureDescriptor, surface);
+        if (texture == nil) {
+            return NULL;
+        }
+    } else {
+        texture = [renderer->device newTextureWithDescriptor:textureDescriptor];
+        if (texture == NULL) {
+            SET_STRING_ERROR_AND_RETURN("Failed to create MTLTexture", NULL);
+        }
     }
 
     metalTexture = (MetalTexture *)SDL_calloc(1, sizeof(MetalTexture));
@@ -1514,11 +1563,12 @@ static SDL_GPUTexture *METAL_CreateTexture(
             createinfo);
 
         if (texture == NULL) {
-            SET_STRING_ERROR_AND_RETURN("Failed to create texture", NULL);
+            return NULL; // The error is the one CreateTexture set.
         }
 
         container = SDL_calloc(1, sizeof(MetalTextureContainer));
-        container->canBeCycled = 1;
+        // A wrapped IOSurface is one image; cycling would wrap it a second time.
+        container->canBeCycled = !SDL_HasProperty(createinfo->props, SDL_PROP_GPU_TEXTURE_CREATE_METAL_IOSURFACE_POINTER);
 
         // Copy properties so we don't lose information when the client destroys them
         container->header.info = *createinfo;
