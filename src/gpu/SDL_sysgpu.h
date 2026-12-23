@@ -1039,6 +1039,17 @@ struct SDL_GPUDevice
         SDL_GPURenderer *driverData,
         SDL_Window *window);
 
+    // NULL in the drivers without them.
+    Uint64 (*GetLastPresent)(
+        SDL_GPURenderer *driverData,
+        SDL_Window *window);
+
+    bool (*WaitForPresent)(
+        SDL_GPURenderer *driverData,
+        SDL_Window *window,
+        Uint64 present,
+        Uint64 timeoutNS);
+
     bool (*WaitAndAcquireSwapchainTexture)(
         SDL_GPUCommandBuffer *commandBuffer,
         SDL_Window *window,

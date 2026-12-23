@@ -3378,6 +3378,47 @@ bool SDL_WaitForGPUSwapchain(
         window);
 }
 
+Uint64 SDL_GetGPULastPresent(
+    SDL_GPUDevice *device,
+    SDL_Window *window)
+{
+    CHECK_DEVICE_MAGIC(device, 0);
+
+    CHECK_PARAM(window == NULL) {
+        SDL_InvalidParamError("window");
+        return 0;
+    }
+
+    if (device->GetLastPresent == NULL) {
+        return 0;
+    }
+    return device->GetLastPresent(
+        device->driverData,
+        window);
+}
+
+bool SDL_WaitForGPUPresent(
+    SDL_GPUDevice *device,
+    SDL_Window *window,
+    Uint64 present,
+    Uint64 timeoutNS)
+{
+    CHECK_DEVICE_MAGIC(device, false);
+
+    CHECK_PARAM(window == NULL) {
+        return SDL_InvalidParamError("window");
+    }
+
+    if (device->WaitForPresent == NULL) {
+        return SDL_Unsupported();
+    }
+    return device->WaitForPresent(
+        device->driverData,
+        window,
+        present,
+        timeoutNS);
+}
+
 bool SDL_WaitAndAcquireGPUSwapchainTexture(
     SDL_GPUCommandBuffer *command_buffer,
     SDL_Window *window,

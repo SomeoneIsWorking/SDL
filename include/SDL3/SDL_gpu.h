@@ -2349,6 +2349,10 @@ extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDevice(
  *   This allows configuring a variety of Vulkan-specific options such as
  *   increasing the API version and opting into extensions aside from the
  *   minimal set SDL requires.
+ * - `SDL_PROP_GPU_DEVICE_CREATE_VULKAN_PRESENT_WAIT_BOOLEAN`: enable
+ *   VK_KHR_present_id and VK_KHR_present_wait where the driver has them, for
+ *   SDL_WaitForGPUPresent(). Creating the device does not fail without them.
+ *   Defaults to false.
  *
  * With the Metal backend: -
  * `SDL_PROP_GPU_DEVICE_CREATE_METAL_ALLOW_MACFAMILY1_BOOLEAN`: By default,
@@ -2393,6 +2397,7 @@ extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_CreateGPUDeviceWithProperties(
 #define SDL_PROP_GPU_DEVICE_CREATE_D3D12_AGILITY_SDK_PATH_STRING                "SDL.gpu.device.create.d3d12.agility_sdk_path"
 #define SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN "SDL.gpu.device.create.vulkan.requirehardwareacceleration"
 #define SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER                       "SDL.gpu.device.create.vulkan.options"
+#define SDL_PROP_GPU_DEVICE_CREATE_VULKAN_PRESENT_WAIT_BOOLEAN                  "SDL.gpu.device.create.vulkan.presentwait"
 #define SDL_PROP_GPU_DEVICE_CREATE_METAL_ALLOW_MACFAMILY1_BOOLEAN               "SDL.gpu.device.create.metal.allowmacfamily1"
 
 
@@ -4345,6 +4350,56 @@ extern SDL_DECLSPEC bool SDLCALL SDL_AcquireGPUSwapchainTexture(
 extern SDL_DECLSPEC bool SDLCALL SDL_WaitForGPUSwapchain(
     SDL_GPUDevice *device,
     SDL_Window *window);
+
+/**
+ * Get the number of the last present submitted to a window.
+ *
+ * Presents are numbered from 1 since the window was claimed.
+ *
+ * \param device a GPU context.
+ * \param window a window that has been claimed.
+ * \returns the number of the last present, or 0 when there was none or its
+ *          presents cannot be waited for: the device was not created with
+ *          SDL_PROP_GPU_DEVICE_CREATE_VULKAN_PRESENT_WAIT_BOOLEAN, or its
+ *          driver lacks what that needs.
+ *
+ * \threadsafety This function should only be called from the thread that
+ *               submits the window's presents.
+ *
+ * \since This function is available since SDL 3.4.0.
+ *
+ * \sa SDL_WaitForGPUPresent
+ */
+extern SDL_DECLSPEC Uint64 SDLCALL SDL_GetGPULastPresent(
+    SDL_GPUDevice *device,
+    SDL_Window *window);
+
+/**
+ * Block the thread until a present of a window, or a later one, is on screen.
+ *
+ * The present need not have been submitted yet. While a call waits, changes
+ * of the window's swapchain (a resize) wait for it, so the timeout should be
+ * short.
+ *
+ * \param device a GPU context.
+ * \param window a window that has been claimed.
+ * \param present the number of the present, see SDL_GetGPULastPresent().
+ * \param timeoutNS how long to wait at most, in nanoseconds.
+ * \returns true once it is on screen, false on timeout or failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety This function may be called from any thread, but the window
+ *               must stay claimed until it returns.
+ *
+ * \since This function is available since SDL 3.4.0.
+ *
+ * \sa SDL_GetGPULastPresent
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_WaitForGPUPresent(
+    SDL_GPUDevice *device,
+    SDL_Window *window,
+    Uint64 present,
+    Uint64 timeoutNS);
 
 /**
  * Blocks the thread until a swapchain texture is available to be acquired,

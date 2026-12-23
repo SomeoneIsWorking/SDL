@@ -169,6 +169,9 @@ VULKAN_DEVICE_FUNCTION(vkWaitForFences)
 // VK_KHR_external_memory_fd, needed for DMA-BUF import
 VULKAN_DEVICE_FUNCTION(vkGetMemoryFdPropertiesKHR)
 
+// VK_KHR_present_wait, needed for waiting for a present
+VULKAN_DEVICE_FUNCTION(vkWaitForPresentKHR)
+
 // VK_KHR_swapchain
 VULKAN_DEVICE_FUNCTION(vkAcquireNextImageKHR)
 VULKAN_DEVICE_FUNCTION(vkCreateSwapchainKHR)
