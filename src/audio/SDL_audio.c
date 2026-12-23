@@ -2140,22 +2140,20 @@ void SDL_UnbindAudioStreams(SDL_AudioStream * const *streams, int num_streams)
 
         while (true) {
             SDL_LockMutex(stream->lock);   // lock to check this and then release it, in case the device isn't locked yet.
-            SDL_LogicalAudioDevice *bounddev = stream->bound_device;
+            const SDL_AudioDeviceID bounddevid = stream->bound_device ? stream->bound_device->instance_id : 0;
             SDL_UnlockMutex(stream->lock);
 
-            // lock in correct order.
-            if (bounddev) {
-                SDL_LockMutex(bounddev->physical_device->lock);  // this requires recursive mutexes, since we're likely locking the same device multiple times.
-            }
+            // lock in correct order. The logical device can migrate to a new default while we wait for the lock, so this makes sure to lock the
+            // physical device it ends up on. This requires recursive mutexes, since we're likely locking the same device multiple times.
+            SDL_AudioDevice *physdev = NULL;
+            SDL_LogicalAudioDevice *bounddev = bounddevid ? ObtainLogicalAudioDevice(bounddevid, &physdev) : NULL;
             SDL_LockMutex(stream->lock);
 
             if (bounddev == stream->bound_device) {
                 break;  // the binding didn't change in the small window where it could, so we're good.
             } else {
                 SDL_UnlockMutex(stream->lock);  // it changed bindings! Try again.
-                if (bounddev) {
-                    SDL_UnlockMutex(bounddev->physical_device->lock);
-                }
+                ReleaseAudioDevice(physdev);
             }
         }
     }
@@ -2187,8 +2185,9 @@ void SDL_UnbindAudioStreams(SDL_AudioStream * const *streams, int num_streams)
             stream->bound_device = NULL;
             SDL_UnlockMutex(stream->lock);
             if (logdev) {
-                UpdateAudioStreamFormatsPhysical(logdev->physical_device);
-                SDL_UnlockMutex(logdev->physical_device->lock);
+                SDL_AudioDevice *physdev = logdev->physical_device;  // it can't migrate while we hold its physical device's lock.
+                UpdateAudioStreamFormatsPhysical(physdev);
+                ReleaseAudioDevice(physdev);
             }
         }
     }
