@@ -77,6 +77,7 @@ typedef struct VulkanExtensions
 #define SMALL_ALLOCATION_SIZE         16777216 // 16  MiB
 #define LARGE_ALLOCATION_INCREMENT    67108864 // 64  MiB
 #define MAX_UBO_SECTION_SIZE          4096     // 4   KiB
+#define MAX_UNCLEANED_SUBMISSIONS     16
 #define DESCRIPTOR_POOL_SIZE          128
 #define WINDOW_PROPERTY_DATA          "SDL.internal.gpu.vulkan.data"
 #define ACQUIRE_SLICE_NS              100000000 // 100 ms
@@ -11085,6 +11086,11 @@ static bool VULKAN_Submit(
         renderer->claimedWindowCount == 0;
 
     SDL_LockMutex(renderer->submitLock);
+
+    // A window that is not being presented to must not keep finished work's memory forever.
+    if (renderer->submittedCommandBufferCount >= MAX_UNCLEANED_SUBMISSIONS) {
+        performCleanups = true;
+    }
 
     // FIXME: Can this just be permanent?
     for (Uint32 i = 0; i < MAX_PRESENT_COUNT; i += 1) {
