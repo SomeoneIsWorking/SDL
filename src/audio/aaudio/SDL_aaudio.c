@@ -524,6 +524,9 @@ static bool ResumeOneDevice(SDL_AudioDevice *device, void *userdata)
             if (res != AAUDIO_OK) {
                 LOGI("SDL Failed AAudioStream_requestStart %d", res);
                 SDL_SetError("%s : %s", SDL_FUNCTION, ctx.AAudio_convertResultToText(res));
+                // The stream was lost while paused and its error callback doesn't fire: have the device thread rebuild it.
+                SDL_SetAtomicInt(&hidden->error_callback_triggered, (int) res);
+                SDL_SignalSemaphore(hidden->semaphore);
             }
         }
     }
