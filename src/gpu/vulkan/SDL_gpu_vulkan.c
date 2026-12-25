@@ -27,6 +27,11 @@
 #define VK_ENABLE_BETA_EXTENSIONS
 
 #define VK_NO_PROTOTYPES
+#ifdef SDL_PLATFORM_WINDOWS
+// Needed for VK_EXT_full_screen_exclusive
+#define VK_USE_PLATFORM_WIN32_KHR
+#include "../../core/windows/SDL_windows.h"
+#endif
 #include "../../video/khronos/vulkan/vulkan.h"
 
 #include <SDL3/SDL_vulkan.h>
@@ -66,6 +71,8 @@ typedef struct VulkanExtensions
     Uint8 ARM_rasterization_order_attachment_access;
     // Only required for timestamps: a slot is reset on the host once read
     Uint8 EXT_host_query_reset;
+    // Only on Windows: keeps a borderless window from being taken into exclusive fullscreen
+    Uint8 EXT_full_screen_exclusive;
 } VulkanExtensions;
 
 // Defines
@@ -1153,6 +1160,7 @@ struct VulkanRenderer
     bool supportsColorspace;
     bool supportsPhysicalDeviceProperties2;
     bool supportsPortabilityEnumeration;
+    bool supportsSurfaceCapabilities2;
     bool supportsFillModeNonSolid;
     bool supportsMultiDrawIndirect;
     bool colorTargetReadsOrdered; // rasterization-order input attachments: no SDL_SyncGPUColorTargetRead needed
@@ -4829,6 +4837,18 @@ static Uint32 VULKAN_INTERNAL_CreateSwapchain(
 
     swapchainCreateInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     swapchainCreateInfo.pNext = NULL;
+#ifdef SDL_PLATFORM_WINDOWS
+    /* A driver may otherwise take a window that covers the screen into exclusive fullscreen by itself.
+     * Screen recorders then keep the last composed picture. SDL_GPU never asks for exclusive fullscreen.
+     */
+    VkSurfaceFullScreenExclusiveInfoEXT fullScreenExclusiveInfo;
+    fullScreenExclusiveInfo.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT;
+    fullScreenExclusiveInfo.pNext = NULL;
+    fullScreenExclusiveInfo.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
+    if (renderer->supports.EXT_full_screen_exclusive) {
+        swapchainCreateInfo.pNext = &fullScreenExclusiveInfo;
+    }
+#endif
     swapchainCreateInfo.flags = 0;
     swapchainCreateInfo.surface = windowData->surface;
     swapchainCreateInfo.minImageCount = requestedImageCount;
@@ -11543,7 +11563,7 @@ static inline Uint8 CheckDeviceExtensions(
         supports->ext = 1;                   \
     }
         CHECK(KHR_swapchain)
-        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr) else CHECK(EXT_rasterization_order_attachment_access) else CHECK(ARM_rasterization_order_attachment_access) else CHECK(EXT_host_query_reset)
+        else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr) else CHECK(EXT_rasterization_order_attachment_access) else CHECK(ARM_rasterization_order_attachment_access) else CHECK(EXT_host_query_reset) else CHECK(EXT_full_screen_exclusive)
 #undef CHECK
     }
     if (supports->EXT_rasterization_order_attachment_access) {
@@ -11565,7 +11585,8 @@ static inline Uint32 GetDeviceExtensionCount(VulkanExtensions *supports)
         supports->EXT_texture_compression_astc_hdr +
         supports->EXT_rasterization_order_attachment_access +
         supports->ARM_rasterization_order_attachment_access +
-        supports->EXT_host_query_reset);
+        supports->EXT_host_query_reset +
+        supports->EXT_full_screen_exclusive);
 }
 
 static inline void CreateDeviceExtensionArray(
@@ -11586,6 +11607,7 @@ static inline void CreateDeviceExtensionArray(
     CHECK(EXT_rasterization_order_attachment_access)
     CHECK(ARM_rasterization_order_attachment_access)
     CHECK(EXT_host_query_reset)
+    CHECK(EXT_full_screen_exclusive)
 #undef CHECK
 }
 
@@ -11610,6 +11632,7 @@ static Uint8 VULKAN_INTERNAL_CheckInstanceExtensions(
     bool *supportsColorspace,
     bool *supportsPhysicalDeviceProperties2,
     bool *supportsPortabilityEnumeration,
+    bool *supportsSurfaceCapabilities2,
     int *firstUnsupportedExtensionIndex)
 {
     Uint32 extensionCount, i;
@@ -11659,6 +11682,12 @@ static Uint8 VULKAN_INTERNAL_CheckInstanceExtensions(
     // Only needed for MoltenVK!
     *supportsPortabilityEnumeration = SupportsInstanceExtension(
         VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME,
+        availableExtensions,
+        extensionCount);
+
+    // Only needed for EXT_full_screen_exclusive!
+    *supportsSurfaceCapabilities2 = SupportsInstanceExtension(
+        VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
         availableExtensions,
         extensionCount);
 
@@ -12272,12 +12301,13 @@ static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeat
      * VK_EXT_swapchain_colorspace
      * VK_EXT_debug_utils
      * VK_KHR_portability_enumeration
+     * VK_KHR_get_surface_capabilities2
      *
      * Plus additional opt-in extensions.
      */
     instanceExtensionNames = SDL_stack_alloc(
         const char *,
-        instanceExtensionCount + 4 + extraInstanceExtensionCount);
+        instanceExtensionCount + 5 + extraInstanceExtensionCount);
     const char** nextInstanceExtensionNamePtr = instanceExtensionNames;
     SDL_memcpy((void *)nextInstanceExtensionNamePtr, originalInstanceExtensionNames, instanceExtensionCount * sizeof(const char *));
     nextInstanceExtensionNamePtr += instanceExtensionCount;
@@ -12295,6 +12325,7 @@ static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeat
             &renderer->supportsColorspace,
             &renderer->supportsPhysicalDeviceProperties2,
             &renderer->supportsPortabilityEnumeration,
+            &renderer->supportsSurfaceCapabilities2,
             &firstUnsupportedExtensionIndex)) {
         if (renderer->debugMode) {
             SDL_LogError(SDL_LOG_CATEGORY_GPU,
@@ -12335,6 +12366,13 @@ static Uint8 VULKAN_INTERNAL_CreateInstance(VulkanRenderer *renderer, VulkanFeat
         instanceExtensionCount++;
         createFlags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
+
+#ifdef SDL_PLATFORM_WINDOWS
+    if (renderer->supportsSurfaceCapabilities2) {
+        *nextInstanceExtensionNamePtr++ = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+        instanceExtensionCount++;
+    }
+#endif
 
     createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     createInfo.pNext = NULL;
