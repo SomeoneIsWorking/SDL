@@ -444,6 +444,26 @@ extern "C" {
 #define SDL_HINT_AUDIO_DEVICE_STREAM_ROLE "SDL_AUDIO_DEVICE_STREAM_ROLE"
 
 /**
+ * A variable controlling whether a PipeWire stream starts at the volume and
+ * mute the session manager saved for the application.
+ *
+ * WirePlumber remembers both per application name, so a stream muted once in
+ * a desktop's mixer starts muted from then on, where the mixer may be out of
+ * reach. An application with a volume control of its own can turn this off.
+ *
+ * The variable can be set to the following values:
+ *
+ * - "0": The stream starts at full volume and unmuted, and changes made to it
+ *   are not saved.
+ * - "1": The session manager decides. (default)
+ *
+ * This hint should be set before an audio device is opened.
+ *
+ * \since This hint is available since SDL 3.4.18.
+ */
+#define SDL_HINT_AUDIO_PIPEWIRE_RESTORE_STREAM "SDL_AUDIO_PIPEWIRE_RESTORE_STREAM"
+
+/**
  * Specify whether this audio device should do audio processing.
  *
  * Some operating systems perform echo cancellation, gain control, and noise

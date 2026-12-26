@@ -1215,6 +1215,9 @@ static bool PIPEWIRE_OpenDevice(SDL_AudioDevice *device)
     PIPEWIRE_pw_properties_setf(props, PW_KEY_NODE_LATENCY, "%u/%i", device->sample_frames, device->spec.freq);
     PIPEWIRE_pw_properties_setf(props, PW_KEY_NODE_RATE, "1/%u", device->spec.freq);
     PIPEWIRE_pw_properties_set(props, PW_KEY_NODE_ALWAYS_PROCESS, "true");
+    if (!SDL_GetHintBoolean(SDL_HINT_AUDIO_PIPEWIRE_RESTORE_STREAM, true)) {
+        PIPEWIRE_pw_properties_set(props, "state.restore-props", "false"); // Read by WirePlumber's node/state-stream.lua.
+    }
 
     // UPDATE: This prevents users from moving the audio to a new sink (device) using standard tools. This is slightly in conflict
     //  with how SDL wants to manage audio devices, but if people want to do it, we should let them, so this is commented out
